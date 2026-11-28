@@ -3,6 +3,7 @@ const { leagueRule } = require('./league');
 
 const modes=['flush','efficiency','score','discard'];
 const levelSize=5;
+const revealAfter=3;
 const levelCount=40;
 const firstLevel=[1,2,3,3,5];
 const tenthLevel=[3,3,4,5,6];
@@ -20,6 +21,7 @@ const drillOrder=Array.from({length:levelCount*levelSize},(_,index)=>{
 const indexByBank=new Map(drillOrder.map(({bankIndex},index)=>[bankIndex,index]));
 const tileTypes=Array.from('mpsz',suit=>Array.from({length:suit==='z'?7:9},(_,i)=>suit+(i+1))).flat();
 const normal=tile=>tile.replace('0','5');
+const handShanten=hand=>M.Util.xiangting(new M.Shoupai(hand));
 
 function tileCounts(tiles){
  const counts=new Map();
@@ -37,7 +39,7 @@ function acceptance(hand,seen){
 const sum=entries=>entries.reduce((total,[,count])=>total+count,0);
 
 function analyze(mode,question){
- const {hand,visible=[],melds=[]}=question;
+ const {hand,melds=[]}=question;
  if(mode==='score'){
   const {win,tsumo,round,seat,riichi,dora,ura}=question;
   const base=new M.Shoupai(hand).toString();
@@ -50,20 +52,21 @@ function analyze(mode,question){
   const pays=tsumo?(seat?[-result.fenpei[seat===1?2:1],-result.fenpei[0]]:[-result.fenpei[1]]):[result.defen];
   return {numbers:[result.fanshu,result.fu,...pays],yaku:result.hupai};
  }
- const seen=tileCounts([...hand,...visible]);
+ const seen=tileCounts(hand);
  if(mode!=='discard'){
   const entries=acceptance(hand,seen);
   return {tiles:entries.map(([tile])=>tile),entries,total:sum(entries)};
  }
- const options=[...new Set(hand.map(normal))].flatMap(tile=>{
+ const shanten=handShanten(hand);
+ const options=[...seen.keys()].flatMap(tile=>{
   const rest=hand.slice();
   rest.splice(rest.findIndex(p=>normal(p)===tile),1);
-  if(M.Util.xiangting(new M.Shoupai(rest))!==2)return [];
+  if(handShanten(rest)!==shanten)return [];
   const entries=acceptance(rest,seen);
   return [{tile,entries,total:sum(entries)}];
  }).sort((a,b)=>b.total-a.total);
  const best=options.filter(option=>option.total===options[0]?.total);
- return {tiles:best.map(option=>option.tile),best,options};
+ return {tiles:best.map(option=>option.tile),best,options,shanten};
 }
 
 function grade(mode,solution,answer){
@@ -97,26 +100,37 @@ function drillRequest(accounts,accountId,{op,mode,index,answer,favorite}){
  if(op==='drillProgress')return {progress,levelSize,total:bank.flush.length};
  if(op==='drillFavorites'){
   const favorites=accounts.drillFavorites(accountId).flatMap(({mode,bank_index})=>{
-   const index=indexByBank.get(bank_index);
-   if(!modes.includes(mode)||index==null||index>(progress[mode]??0))return [];
+   if(!modes.includes(mode))return [];
+   const bankIndex=bank[mode].findIndex((question,index)=>(question.id??index)===bank_index);
+   const index=indexByBank.get(bankIndex);
+   if(index==null||index>(progress[mode]??0))return [];
    return [{mode,index,difficulty:drillOrder[index].difficulty}];
   });
   return {favorites};
  }
- if(!modes.includes(mode)||!Number.isInteger(index)||index<0||index>=bank[mode].length||index>(progress[mode]??0))
+ const solved=progress[mode]??0;
+ if(!modes.includes(mode)||!Number.isInteger(index)||index<0||index>=bank[mode].length||index>solved)
   throw Error('这道题尚未解锁。');
  const {bankIndex,difficulty}=drillOrder[index];
- const question=bank[mode][bankIndex];
- if(op==='drillQuestion')return {question,difficulty,favorite:accounts.isDrillFavorite(accountId,mode,bankIndex)};
+ const {id=bankIndex,visible,...question}=bank[mode][bankIndex];
+ if(op==='drillQuestion'){
+  const levelComplete=solved>=index-index%levelSize+levelSize;
+  const shanten=mode==='discard'?handShanten(question.hand):undefined;
+  return {question,difficulty,levelComplete,shanten,favorite:accounts.isDrillFavorite(accountId,mode,id)};
+ }
  if(op==='drillFavorite'){
   if(typeof favorite!=='boolean')throw Error('收藏状态无效。');
-  accounts.setDrillFavorite(accountId,mode,bankIndex,favorite);
+  accounts.setDrillFavorite(accountId,mode,id,favorite);
   return {favorite};
  }
  const solution=analyze(mode,question);
  const correct=grade(mode,solution,answer);
- if(correct&&index>=(progress[mode]??0))accounts.solveDrill(accountId,mode,index+1);
- return {correct,solution,solved:Math.max(progress[mode]??0,correct?index+1:0)};
+ if(correct){
+  accounts.solveDrill(accountId,mode,index+1,id);
+  return {correct,solution,solved:Math.max(solved,index+1)};
+ }
+ const remaining=revealAfter-accounts.recordDrillMiss(accountId,mode,id,revealAfter);
+ return remaining?{correct,solved,remaining}:{correct,solved,remaining,solution};
 }
 
-module.exports={drillRequest,analyze,grade,tileCounts,tileTypes,modes};
+module.exports={drillRequest,analyze,grade,tileCounts,tileTypes,modes,drillOrder,levelSize};

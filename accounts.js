@@ -82,6 +82,10 @@ function openAccounts(file) {
    account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, bank_index INTEGER NOT NULL,
    PRIMARY KEY(account_id,mode,bank_index)
   );
+  CREATE TABLE IF NOT EXISTS drill_misses (
+   account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, bank_index INTEGER NOT NULL, misses INTEGER NOT NULL,
+   PRIMARY KEY(account_id,mode,bank_index)
+  );
   CREATE TABLE IF NOT EXISTS lan_player_keys (
    account_id INTEGER PRIMARY KEY REFERENCES accounts(id), public_key TEXT NOT NULL UNIQUE, private_key TEXT NOT NULL
   );
@@ -139,6 +143,9 @@ function openAccounts(file) {
  const readDrills = db.prepare('SELECT mode,solved FROM drill_progress WHERE account_id=?');
  const saveDrill = db.prepare(`INSERT INTO drill_progress VALUES(?,?,?)
   ON CONFLICT(account_id,mode) DO UPDATE SET solved=MAX(solved,excluded.solved)`);
+ const addDrillMiss = db.prepare(`INSERT INTO drill_misses VALUES(?,?,?,1)
+  ON CONFLICT(account_id,mode,bank_index) DO UPDATE SET misses=MIN(misses+1,?) RETURNING misses`);
+ const clearDrillMisses = db.prepare('DELETE FROM drill_misses WHERE account_id=? AND mode=? AND bank_index=?');
  const readDrillFavorites = db.prepare('SELECT mode,bank_index FROM drill_favorites WHERE account_id=? ORDER BY mode,bank_index');
  const readDrillFavorite = db.prepare('SELECT 1 FROM drill_favorites WHERE account_id=? AND mode=? AND bank_index=?');
  const addDrillFavorite = db.prepare('INSERT INTO drill_favorites VALUES(?,?,?) ON CONFLICT DO NOTHING');
@@ -387,11 +394,20 @@ function openAccounts(file) {
  function drillProgress(id){
   return Object.fromEntries(readDrills.all(id).map(({mode,solved})=>[mode,solved]));
  }
- function solveDrill(id,mode,solved){
-  saveDrill.run(id,mode,solved);
+ function solveDrill(id,mode,solved,bankIndex){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   saveDrill.run(id,mode,solved);
+   clearDrillMisses.run(id,mode,bankIndex);
+   db.exec('COMMIT');
+  }catch(error){
+   db.exec('ROLLBACK');
+   throw error;
+  }
  }
 
  return {authenticate,accountId,logout,profile,leaderboard,applyMatch,matches,savedMatch,drillProgress,solveDrill,
+  recordDrillMiss:(id,mode,bankIndex,limit)=>addDrillMiss.get(id,mode,bankIndex,limit).misses,
   drillFavorites:id=>readDrillFavorites.all(id),
   isDrillFavorite:(id,mode,bankIndex)=>Boolean(readDrillFavorite.get(id,mode,bankIndex)),
   setDrillFavorite:(id,mode,bankIndex,favorite)=>(favorite?addDrillFavorite:removeDrillFavorite).run(id,mode,bankIndex),

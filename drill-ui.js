@@ -3,7 +3,7 @@ const drillModes={
  flush:{name:'清一色听牌',prompt:'找出这手清一色牌形的所有待牌。',format:'填写所有待牌的数字 1–9，例如 147。顺序任意。'},
  efficiency:{name:'一向听进张',prompt:'能让这手牌进入听牌的进张共有几种、几枚？',format:'两格都只填数字。例如 6 种 20 枚，依次填 6 和 20。'},
  score:{name:'番符与打点',prompt:'按 M.LEAGUE 规则算出番数、符数和支付点数。',format:'每格只填数字。番数按实际役和宝牌加总，符数填写计分所用的符数。'},
- discard:{name:'两向听何切',prompt:'切掉哪一张，能让下一摸进入一向听的剩余进张枚数最多？',format:'只填一个牌编码，例如 1m。并列最优时，填任一张即可。'}
+ discard:{name:'进向何切题',prompt:'判断摸牌后的一向听或两向听牌形，选择剩余进张枚数最多的切牌。',format:'只填一个牌编码，例如 1m。并列最优时，填任一张即可。'}
 };
 const tileCode=tile=>tile[1]+tile[0];
 const codeKey='m 万、p 筒、s 索、z 字牌。1z–7z 依次是东、南、西、北、白、发、中。赤五也填 5。';
@@ -83,20 +83,23 @@ const numberBox=(label,name='numbers')=>'<label><input type="text" inputmode="nu
 function scoreLabels(q){
  return ['番','符',...(q.tsumo?q.seat?['闲家各付点','亲家付点']:['三家各付点']:['点'])];
 }
-function questionMarkup(mode,q){
+function questionMarkup(mode,q,canSkip,shanten){
  const info=drillModes[mode];
  const hand='<div class="drill-row"><b>手牌</b>'+drillTiles(q.hand)+'</div>';
- const visible=q.visible?.length?'<div class="drill-row"><b>其余已见牌</b>'+drillTiles(q.visible)+'</div>':'';
  const melds=q.melds?.length?'<div class="drill-row"><b>副露</b><div class="drill-tiles">'+q.melds.map(meldGroup).join('')+'</div></div>':'';
  const score=mode==='score'?'<p>'+winds[q.round]+'场 · 自风 '+winds[q.seat]+' · '+(q.tsumo?'自摸':'荣和')+' · '+(q.riichi?'已立直':'未立直')+' · 0 本场</p>'
   +'<div class="drill-score-tiles"><div class="drill-row"><b>和牌</b>'+drillTiles([q.win])+'</div><div class="drill-row"><b>表宝指示牌</b>'+drillTiles(q.dora)+'</div>'
   +(q.ura.length?'<div class="drill-row"><b>里宝指示牌</b>'+drillTiles(q.ura)+'</div>':'')+'</div>':'';
- const accounting=mode==='discard'?'计算枚数时扣除手牌和其余已见牌。本次切掉的牌已包含在手牌中。':mode==='efficiency'?'计算枚数时扣除手牌和题面列出的其余已见牌。':mode==='flush'?'手里已用尽四枚的牌不计入待牌。':q.tsumo?'自摸填写每家实际支付点数。满贯及以上也填符数。':'例如 1 番 40 符 1300 点，依次填 1、40、1300。满贯及以上也填符数。';
+ const prompt=mode==='discard'
+  ?'摸牌后'+(shanten===1?'一向听':'两向听')+'。切掉哪一张，能让下一摸进入'+(shanten===1?'听牌':'一向听')+'的剩余进张枚数最多？'
+  :info.prompt;
+ const accounting=mode==='discard'?'计算枚数时扣除这 14 张手牌，包括本次切掉的牌。':mode==='efficiency'?'计算枚数时只扣除手牌。':mode==='flush'?'手里已用尽四枚的牌不计入待牌。':q.tsumo?'自摸填写每家实际支付点数。满贯及以上也填符数。':'例如 1 番 40 符 1300 点，依次填 1、40、1300。满贯及以上也填符数。';
  const fields=mode==='score'?scoreLabels(q).map(label=>numberBox(label)).join('')
   :mode==='efficiency'?numberBox('种','kinds')+numberBox('枚','total')
   :'<label><input name="tiles" type="text" inputmode="'+(mode==='flush'?'numeric':'text')+'" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="'+(mode==='discard'?'切牌':'有效牌')+'" maxlength="100" required><span>'+(mode==='discard'?'切牌':'有效牌')+'</span></label>';
- return '<p class="drill-prompt">'+info.prompt+'</p>'+score+hand+melds+visible+'<p>'+accounting+'</p><p id="drill-format">'+info.format+(mode==='discard'?' '+codeKey:'')+'</p>'
-  +'<form class="drill-form" aria-describedby="drill-format"><div class="drill-fields">'+fields+'</div><button type="submit">提交答案</button></form><div class="drill-feedback" aria-live="polite"></div>';
+ return '<p class="drill-prompt">'+prompt+'</p>'+score+hand+melds+'<p>'+accounting+'</p><p id="drill-format">'+info.format+(mode==='discard'?' '+codeKey:'')+'</p>'
+  +'<form class="drill-form" aria-describedby="drill-format"><div class="drill-fields">'+fields+'</div><div class="drill-form-actions"><button type="submit">提交答案</button>'
+  +(canSkip?'<button type="button" class="secondary" data-skip-drill>跳过本题</button>':'')+'</div></form><div class="drill-feedback" aria-live="polite"></div>';
 }
 
 function drillSolution(mode,q,a){
@@ -115,14 +118,14 @@ function drillSolution(mode,q,a){
 
 async function showDrillQuestion(mode,index,fromFavorites=false){
  const {levelSize,total}=drillStatus;
- const inLevel=index%levelSize;
+ const last=index%levelSize===levelSize-1;
  const panel=drillPage(drillModes[mode].name,fromFavorites?'返回收藏':'返回关卡',fromFavorites?showDrillFavorites:()=>showDrillLevels(mode));
  panel.textContent='正在读取题目…';
  try{
-  const {question,difficulty,favorite}=await requestAccountData('drillQuestion',{mode,index});
+  const {question,difficulty,shanten,favorite,levelComplete}=await requestAccountData('drillQuestion',{mode,index});
   if(!panel.isConnected)return;
   panel.innerHTML='<div class="drill-question-head"><p class="drill-position">'+drillPosition(index)+' · 难度 '+difficulty+' / 10</p>'
-   +'<button type="button" class="drill-star"></button></div><p class="drill-favorite-message" role="status" hidden></p>'+questionMarkup(mode,question);
+   +'<button type="button" class="drill-star"></button></div><p class="drill-favorite-message" role="status" hidden></p>'+questionMarkup(mode,question,!fromFavorites&&levelComplete,shanten);
   const star=panel.querySelector('.drill-star'), favoriteMessage=panel.querySelector('.drill-favorite-message');
   function paintStar(saved){
    star.textContent=saved?'★':'☆';
@@ -142,11 +145,14 @@ async function showDrillQuestion(mode,index,fromFavorites=false){
     favoriteMessage.hidden=false;
    }finally{star.disabled=false;}
   };
-  const form=panel.querySelector('form'),submit=form.querySelector('button'),feedback=panel.querySelector('.drill-feedback');
+  const form=panel.querySelector('form'),submit=form.querySelector('button[type="submit"]'),feedback=panel.querySelector('.drill-feedback');
+  const skip=form.querySelector('[data-skip-drill]');
+  if(skip)skip.onclick=()=>last?showDrillLevels(mode):showDrillQuestion(mode,index+1);
   form.onsubmit=async event=>{
    event.preventDefault();
    if(submit.disabled)return;
    submit.disabled=true;
+   if(skip)skip.disabled=true;
    const fields=new FormData(form);
    const answer=mode==='score'?{numbers:fields.getAll('numbers')}
     :mode==='efficiency'?{kinds:fields.get('kinds'),total:fields.get('total')}
@@ -156,11 +162,13 @@ async function showDrillQuestion(mode,index,fromFavorites=false){
     const result=await requestAccountData('drillAnswer',{mode,index,answer});
     if(!panel.isConnected)return;
     correct=result.correct;
-    const last=inLevel===levelSize-1;
-    feedback.innerHTML='<strong>'+(correct?(last?'本关完成':'回答正确'):'答案有误，可以重答')+'</strong>'+drillSolution(mode,question,result.solution);
+    const message=correct?(last?'本关完成':'回答正确')
+     :result.solution?'已答错 3 次，查看解析后可重答。':'答案有误，再答错 '+result.remaining+' 次会显示解析。';
+    feedback.innerHTML='<strong>'+message+'</strong>'+(result.solution?drillSolution(mode,question,result.solution):'');
     feedback.classList.toggle('is-correct',correct);
     if(!correct)return;
     drillStatus.progress[mode]=result.solved;
+    if(skip)skip.hidden=true;
     form.querySelectorAll('input').forEach(input=>input.disabled=true);
     const next=document.createElement('button');
     next.type='button';
@@ -169,7 +177,10 @@ async function showDrillQuestion(mode,index,fromFavorites=false){
     feedback.append(next);
     next.focus({preventScroll:true});
    }catch(error){if(panel.isConnected)feedback.textContent=error.message;}
-   finally{submit.disabled=correct;}
+   finally{
+    submit.disabled=correct;
+    if(skip)skip.disabled=false;
+   }
   };
  }catch(error){if(panel.isConnected)panel.textContent=error.message;}
 }
