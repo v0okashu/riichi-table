@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const origin = process.argv[2] || 'http://localhost:8787';
+const ruleset = process.argv[3] || 'mleague';
+const otherRuleset = ruleset==='mleague'?'saikouisen':'mleague';
 
 async function request(body, cookie) {
  const headers = cookie ? {cookie} : {};
@@ -15,7 +17,8 @@ async function api(body,cookie) {
 
 async function verify() {
  assert.equal((await request({op:'create'})).status,401);
- const suffix=Date.now().toString(36);
+ assert.equal((await request({op:'statistics',range:'all',mode:'all'})).status,401);
+ const suffix=ruleset[0]+Date.now().toString(36);
  const seats=[];
  let code;
  for(const [index,nickname] of ['东测试','南测试','西测试','北测试'].entries()){
@@ -23,43 +26,67 @@ async function verify() {
   assert.equal(registration.status,200,registration.data.error);
   const {cookie}=registration;
   assert(cookie);
-  const seat=await api({op:code?'join':'create',code},cookie);
+  const seat=await api(code?{op:'join',code}:{op:'create',ruleset:process.argv[3]},cookie);
+  assert.equal(seat.ruleset,ruleset);
   code=seat.code;
   seats.push({...seat,cookie});
  }
  const send=(seat,op,extra={})=>api({code,token:seat.token,op,...extra},seat.cookie);
  await send(seats[0],'start');
- assert.equal((await api({op:'me'},seats[0].cookie)).profile.recentCount,0);
- assert.deepEqual((await api({op:'history'},seats[0].cookie)).matches,[]);
+ assert.equal((await api({op:'me'},seats[0].cookie)).profiles[ruleset].recentCount,0);
+ assert.deepEqual((await api({op:'history',ruleset},seats[0].cookie)).matches,[]);
+ assert.equal((await api({op:'statistics',ruleset,range:'all',mode:'all'},seats[0].cookie)).count,0);
  assert.equal((await request({op:'state',code,token:seats[0].token},seats[1].cookie)).status,400);
  assert.equal((await request({op:'replay',code,token:seats[0].token},seats[0].cookie)).status,400);
  const deadline=Date.now()+120000;
- let steps=0;
+ let steps=0,checkedOpening=false;
  while(Date.now()<deadline){
   const states=await Promise.all(seats.map(s=>send(s,'state')));
+  if(!checkedOpening&&states[0].table){
+   const startingPoints=ruleset==='saikouisen'?30000:25000;
+   assert(states[0].table.players.every(player=>player.score===startingPoints));
+   checkedOpening=true;
+  }
   if(states[0].final){
    for(const [i,seat] of seats.entries()){
     const result=states[0].final[i];
-    const profile=(await api({op:'me'},seat.cookie)).profile;
+    const {profiles}=await api({op:'me'},seat.cookie);
+    const profile=profiles[ruleset];
+    assert.equal(profiles[otherRuleset].recentCount,0);
     assert.equal(profile.recentCount,1);
     assert.equal(profile.recentPoints,result);
     const snapshot=await send(seat,'state');
     assert.deepEqual(snapshot.rankResult.profile,profile);
    }
    const replay=await send(seats[0],'replay');
+   assert.equal(replay.ruleset,ruleset);
    assert(replay.rounds.every(round=>round.wall.length===136));
+   if(ruleset==='saikouisen'){
+    assert(replay.rounds.every(round=>round.wall.every(tile=>!tile.endsWith('0'))));
+    const collected=states[0].final.reduce((sum,points)=>sum+Math.round(points*10),0);
+    assert.equal(collected,0-(states[0].remainingSticks??0)*10);
+   }
    const nextDevice=await request({op:'login',username:'qa_'+suffix+'_0',password:'test-account-'+suffix});
    assert.equal(nextDevice.status,200);
    assert.notEqual(nextDevice.cookie,seats[0].cookie);
-   const saved=(await api({op:'history'},nextDevice.cookie)).matches;
+   const saved=(await api({op:'history',ruleset},nextDevice.cookie)).matches;
+   assert.equal((await api({op:'history',ruleset:otherRuleset},nextDevice.cookie)).matches.length,0);
    assert.equal(saved.length,1);
    assert.equal(saved[0].id,replay.id);
+   assert.equal(saved[0].ruleset,ruleset);
    assert.equal(saved[0].roundCount,replay.rounds.length);
    assert.equal(saved[0].rounds,undefined);
-   const playback=await api({op:'savedReplay',matchId:replay.id},nextDevice.cookie);
+   const playback=await api({op:'savedReplay',matchId:replay.id,ruleset},nextDevice.cookie);
    assert.deepEqual(playback,replay);
+   assert.equal((await request({op:'savedReplay',matchId:replay.id,ruleset:otherRuleset},nextDevice.cookie)).status,404);
+   const stats=await api({op:'statistics',ruleset,range:10,mode:'all'},nextDevice.cookie);
+   assert.equal((await api({op:'statistics',ruleset:otherRuleset,range:10,mode:'all'},nextDevice.cookie)).count,0);
+   assert.equal(stats.count,1);
+   assert.equal(stats.points,replay.final[replay.viewer]);
+   assert.equal(stats.rounds.played,replay.rounds.filter(round=>round.frames.at(-1).result?.name!=='诈立').length);
+   assert.equal((await request({op:'statistics',range:3,mode:'all'},nextDevice.cookie)).status,400);
    const stranger=await request({op:'register',username:'qa_'+suffix+'_x',password:'test-account-'+suffix,nickname:'游客测试'});
-   assert.equal((await request({op:'savedReplay',matchId:replay.id},stranger.cookie)).status,404);
+   assert.equal((await request({op:'savedReplay',matchId:replay.id,ruleset},stranger.cookie)).status,404);
    const returned=await Promise.all(seats.slice(0,3).map(seat=>send(seat,'returnRoom',{matchId:replay.id})));
    for(const [i,room] of returned.entries()){
     assert.equal(room.code,code);
@@ -68,6 +95,7 @@ async function verify() {
     assert.equal(room.started,false);
     assert.equal(room.final,undefined);
     assert.deepEqual(room.names,states[0].names);
+    assert.equal(room.ruleset,ruleset);
    }
    assert.deepEqual((await send(seats[3],'state')).final,states[0].final);
    assert.equal((await request({op:'start',code,token:seats[1].token},seats[1].cookie)).status,400);
@@ -75,13 +103,14 @@ async function verify() {
    for(const [i,seat] of seats.entries()){
     const next=await send(seat,'state');
     assert.equal(next.code,code);
+    assert.equal(next.ruleset,ruleset);
     assert.equal(next.id,i);
     assert.equal(next.started,true);
     assert.equal(next.final,undefined);
     assert(next.matchId);
     assert.notEqual(next.matchId,replay.id);
    }
-   console.log('完整半庄、账号隔离、段位结算、136 张回放及原房间再开局通过', {steps,rounds:replay.rounds.length});
+   console.log('完整半庄、账号隔离、段位结算、136 张回放及原房间再开局通过', {ruleset,steps,rounds:replay.rounds.length});
    return;
   }
   for(const [i,state] of states.entries()){

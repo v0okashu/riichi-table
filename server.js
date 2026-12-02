@@ -4,11 +4,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {networkInterfaces} = require('node:os');
 const M = require('./engine');
-const { LeagueGame, leagueRule:rule } = require('./league');
+const { LeagueGame, matchRules } = require('./league');
 const { drillRequest } = require('./drills');
 const { buildReplay } = require('./replay-data');
 const ComputerPlayer = require('@kobalab/majiang-ai');
-const { openAccounts, sessionLifetime, rankRules, verifyLanProof } = require('./accounts');
+const { openAccounts, sessionLifetime, rankRules, rankRulesByRuleset, verifyLanProof } = require('./accounts');
 const { openRoomStore } = require('./room-store');
 const dataDir=process.env.RIICHI_DATA_DIR||path.join(__dirname,'data');
 const accounts=openAccounts(path.join(dataDir,'accounts.sqlite'));
@@ -131,7 +131,8 @@ function applyRankResults(room) {
  const accountIds=room.seats.map(seat=>seat.accountId??null);
  const participants=accountIds.flatMap((id,index)=>id?[{id,points:room.final[index]}]:[]);
  const ranks=accounts.applyMatch(room.completed.id,participants,{
-  ...room.completed,accountIds,final:room.final,walls:room.game.walls,lan:Boolean(room.address),hosted:Boolean(room.address)
+  ...room.completed,accountIds,final:room.final,walls:room.game.walls,ruleset:room.ruleset,
+  lan:Boolean(room.address),hosted:Boolean(room.address)
  });
  const seats=room.seats.filter(seat=>seat.accountId);
  if(room.address)roomStore.finish({...room,seats});
@@ -141,9 +142,9 @@ function applyRankResults(room) {
  room.dealer=null;
  room.ranks=ranks;
 }
-function sendSavedReplay(res,accountId,matchId){
+function sendSavedReplay(res,accountId,matchId,ruleset){
  const match=typeof matchId==='string' && accounts.savedMatch(accountId,matchId);
- if(!match){
+ if(!match||match.ruleset!==ruleset){
   res.statusCode=404;
   return res.end(JSON.stringify({error:'找不到这份牌谱'}));
  }
@@ -155,7 +156,7 @@ const winds='东南西北';
 function lanProfiles(room){
  return room?.address?room.seats.flatMap((seat,index)=>{
   if(!seat.accountId)return [];
-  const profile=accounts.lanProfile(seat.accountId,index===0);
+  const profile=accounts.lanProfileBundle(seat.accountId,index===0);
   return profile?[profile]:[];
  }):[];
 }
@@ -181,11 +182,12 @@ async function desktopSync(req,res){
  if(!id)return apiError(res,401,'请先在本机登录');
  const request=await readBody(req,8*1024*1024);
  if(!/^[a-f0-9-]{36}$/.test(request.source??''))return apiError(res,400,'组网同步来源无效');
- if(request.op==='info')return res.end(JSON.stringify({after:accounts.lanCursor(id,request.source),stats:accounts.lanProfile(id)}));
+ if(request.op==='info')return res.end(JSON.stringify({after:accounts.lanCursor(id,request.source),stats:accounts.lanProfileBundle(id)}));
  if(request.op==='import')return res.end(JSON.stringify(accounts.importLanMatch(id,request.source,request.entry)));
  if(request.op==='peers'&&Array.isArray(request.peers)&&request.peers.length<=4){
   accounts.rememberLanPeers(id,request.peers);
-  return res.end(JSON.stringify({profile:accounts.profile(id),stats:accounts.lanProfile(id)}));
+  const profiles=accounts.profiles(id);
+  return res.end(JSON.stringify({profile:profiles.mleague,profiles}));
  }
  return apiError(res,400,'组网同步请求无效');
 }
@@ -212,7 +214,7 @@ function choices(g,l,type){
   }
   if(list.length)add('过',{});
  }
- if(type==='drawReveal' && M.Game.allow_no_daopai(rule,g.model.shoupai[l],g.model.shan.paishu)){
+ if(type==='drawReveal' && M.Game.allow_no_daopai(g.rule,g.model.shoupai[l],g.model.shan.paishu)){
   add('公开听牌',{daopai:'-'});
   add('盖牌（按未听牌结算）',{});
  }
@@ -220,7 +222,10 @@ function choices(g,l,type){
  return list;
 }
 function declaration(g){
- return g.get_dapai().map(tile=>({label:'宣言 '+tile,reply:g.allow_lizhi(tile)?{dapai:tile+'*'}:{chombo:true}}));
+ return g.get_dapai().map(tile=>{
+  const reply=g.allow_lizhi(tile)?{dapai:tile+'*'}:g.saikouisen?{dapai:tile,invalidRiichi:true}:{chombo:true};
+  return {label:'宣言 '+tile,reply};
+ });
 }
 function start(r,events){
  const restoring=events!==undefined;
@@ -249,10 +254,11 @@ function start(r,events){
    g.record(kind,move.l);
   }
   if(type==='qipai')r.result=null;
-  if(type==='hule'||type==='pingju')r.result={...msg[type],chomboSeat:g.chomboSeat};
+  if(type==='hule'||type==='pingju')r.result={...msg[type],chomboSeats:g.chomboSeats??undefined};
   if(type==='jieju'&&!r.final){
    r.completed={id:r.matchId,at:new Date().toISOString(),record:msg.jieju};
    r.final=g.leagueResult.points;
+   r.remainingSticks=g.saikouisen?g.model.lizhibang:0;
    try{applyRankResults(r)}catch(error){console.error('保存段位结果失败',error.message);}
   }
   if(g.replaying){
@@ -260,7 +266,7 @@ function start(r,events){
    return;
   }
   if(type==='drawReveal' && bots[id]){
-   const show=M.Game.allow_no_daopai(rule,g.model.shoupai[l],g.model.shan.paishu);
+   const show=M.Game.allow_no_daopai(g.rule,g.model.shoupai[l],g.model.shan.paishu);
    return cb(show?{daopai:'-'}:{});
   }
   if(bots[id]){
@@ -280,7 +286,7 @@ function start(r,events){
   if(options.length===1 && options[0].label==='继续摸切')return setTimeout(()=>{if(!r.closed)cb(options[0].reply)},450);
   s.pending={nonce:crypto.randomUUID(),options,cb};
  }}));
- const g=r.game=new LeagueGame(players,()=>{},rule,'汪汪队');
+ const g=r.game=new LeagueGame(players,()=>{},matchRules[r.ruleset],r.ruleset==='saikouisen'?'汪汪队 · 最高位战':'汪汪队');
  g.model.player=r.seats.map(s=>s.name);
  g.speed=0;
  if(r.address){
@@ -309,13 +315,13 @@ function state(r,s){
  const snapshots=lanProfiles(r);
  if(snapshots.length)rememberRoomProfiles(r,snapshots);
  const lanRoster=r.address?r.seats.filter(seat=>seat.accountId).map(seat=>{
-  const saved=accounts.lanProfile(seat.accountId,false);
-  const current=accounts.profile(seat.accountId);
-  return saved?{name:saved.nickname,rank:rankRules[saved.rank].name,points:saved.points}
-   :{name:seat.name,rank:current.rank,points:current.topPoints??current.recentPoints};
+  const current=accounts.profile(seat.accountId,r.ruleset);
+  return {name:current.nickname,rank:current.rank,points:current.topPoints??current.recentPoints};
  }):undefined;
- return {lan,code:r.code,groupCode:r.groupCode,lanRoster,practice:Boolean(r.practice),id,names:final?r.finalNames:r.seats.map(x=>x.name),started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
- table:m?.shan && {l,handNumber:g.walls.length,drawReveal:g._status==='drawReveal',effects:g.effects,round:winds[Math.min(1,m.zhuangfeng)]+(m.zhuangfeng>1?4:m.jushu+1)+'局',honba:m.changbang,sticks:m.lizhibang,left:m.shan.paishu,dora:m.shan.baopai,rinshan:m.shan.rinshanRemaining,turn:m.lunban,hand:m.shoupai[l].toString().split(',')[0],players:m.player_id.map((i,j)=>({name:r.seats[i].name,count:(m.shoupai[j].toString().split(',')[0].match(/[0-9]/g)||[]).length,score:m.defen[i],river:m.he[j]._pai,melds:m.shoupai[j]._fulou}))},
+ return {lan,code:r.code,groupCode:r.groupCode,lanRoster,ruleset:r.ruleset,practice:Boolean(r.practice),id,names:final?r.finalNames:r.seats.map(x=>x.name),started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
+ remainingSticks:final&&r.remainingSticks?r.remainingSticks:undefined,
+ table:m?.shan && {l,handNumber:g.walls.length,drawReveal:g._status==='drawReveal',effects:g.effects,round:winds[Math.min(1,m.zhuangfeng)]+(m.zhuangfeng>1?4:m.jushu+1)+'局',honba:m.changbang,sticks:m.lizhibang,left:m.shan.paishu,dora:m.shan.baopai,rinshan:m.shan.rinshanRemaining,turn:m.lunban,hand:m.shoupai[l].toString().split(',')[0],
+  players:m.player_id.map((i,j)=>({name:r.seats[i].name,count:(m.shoupai[j].toString().split(',')[0].match(/[0-9]/g)||[]).length,score:m.defen[i],river:m.he[j]._pai,melds:m.shoupai[j]._fulou,revealedHand:g.revealedAtDraw(j)}))},
  nonce:g?s.pending?.nonce:undefined,options:g?s.pending?.options.map(o=>o.label)||[]:[]};
 }
 const page=fs.readFileSync(path.join(__dirname,'index.html')); const tilesScript=fs.readFileSync(path.join(__dirname,'tiles.js'));
@@ -333,12 +339,22 @@ async function handleRequest(req,res){
   if(zipped)res.setHeader('Content-Encoding','gzip');
   return fs.createReadStream(path.join(__dirname,zipped?'tiles.glb.gz':'tiles.glb')).pipe(res);
  }
- if(req.method==='GET'&&['/meshes.js','/replay.js','/account-ui.js','/drill-ui.js'].includes(req.url)){res.setHeader('Content-Type','text/javascript');return res.end(fs.readFileSync(path.join(__dirname,req.url.slice(1))))}
+ if(req.method==='GET'&&req.url==='/tiles-blue.glb'){
+  const zipped=(req.headers['accept-encoding']||'').split(',').some(value=>{
+   const [type,quality='q=1']=value.split(';').map(part=>part.trim().toLowerCase());
+   return type==='gzip'&&Number(quality.split('=')[1])>0;
+  });
+  res.setHeader('Content-Type','model/gltf-binary');res.setHeader('Vary','Accept-Encoding');
+  const model=fs.createReadStream(path.join(__dirname,'tiles-blue.glb.gz'));
+  if(zipped){res.setHeader('Content-Encoding','gzip');return model.pipe(res);}
+  return model.pipe(require('node:zlib').createGunzip()).pipe(res);
+ }
+ if(req.method==='GET'&&['/meshes.js','/replay.js','/account-ui.js','/drill-ui.js','/statistics-ui.js'].includes(req.url)){res.setHeader('Content-Type','text/javascript');return res.end(fs.readFileSync(path.join(__dirname,req.url.slice(1))))}
  if(req.method==='GET'&&req.url==='/author-payment.jpg'){
   res.setHeader('Content-Type','image/jpeg');
   return res.end(fs.readFileSync(path.join(__dirname,'author-payment.jpg')));
  }
- if(req.method==='GET'&&['/faces.png','/table.css'].includes(req.url)){
+ if(req.method==='GET'&&['/faces.png','/faces-blue.png','/table.css'].includes(req.url)){
   res.setHeader('Content-Type',req.url.endsWith('.png')?'image/png':'text/css;charset=utf-8');
   return res.end(fs.readFileSync(path.join(__dirname,req.url.slice(1))));
  }
@@ -367,7 +383,7 @@ async function handleRequest(req,res){
   if(groupGuest)return apiError(res,403,'请在电脑上的汪汪队大厅登录，输入组网房间号后即可入座。');
   const login=await accounts.authenticate(b.op,b);
   sessionCookie(req,res,login.token,sessionLifetime);
-  return res.end(JSON.stringify({profile:login.profile,rankRules}));
+  return res.end(JSON.stringify({profile:login.profile,profiles:accounts.profiles(login.profile.id),rankRules,rankRulesByRuleset}));
  }
  if(b.op==='logout'){
   accounts.logout(loginToken);
@@ -375,7 +391,7 @@ async function handleRequest(req,res){
   return res.end('{}');
  }
  const accountId=accounts.accountId(loginToken);
- if(b.op==='me')return res.end(JSON.stringify(accountId?{profile:accounts.profile(accountId),rankRules,
+ if(b.op==='me')return res.end(JSON.stringify(accountId?{profile:accounts.profile(accountId),profiles:accounts.profiles(accountId),rankRules,rankRulesByRuleset,
   hasLanRoom:desktopHome&&Boolean(activeLanRoom(accountId))}:{profile:null,groupSignIn:groupGuest}));
  if(!accountId){res.statusCode=401;return res.end(JSON.stringify({error:'请先登录'}));}
  if(b.op==='lanProof'){
@@ -399,9 +415,17 @@ async function handleRequest(req,res){
 
  if(['drillProgress','drillQuestion','drillAnswer','drillFavorites','drillFavorite'].includes(b.op))return res.end(JSON.stringify(drillRequest(accounts,accountId,b)));
 
- if(b.op==='leaderboard')return res.end(JSON.stringify({players:accounts.leaderboard(accountId)}));
- if(b.op==='history')return res.end(JSON.stringify({matches:accounts.matches(accountId)}));
- if(b.op==='savedReplay')return sendSavedReplay(res,accountId,b.matchId);
+ const ruleset=b.ruleset??'mleague';
+ if(['leaderboard','history','statistics','savedReplay','create'].includes(b.op)
+  &&(typeof ruleset!=='string'||!Object.hasOwn(matchRules,ruleset)))return apiError(res,400,'请选择有效的对局规则。');
+ if(b.op==='leaderboard')return res.end(JSON.stringify({players:accounts.leaderboard(accountId,ruleset)}));
+ if(b.op==='history')return res.end(JSON.stringify({matches:accounts.matches(accountId,ruleset)}));
+ if(b.op==='statistics'){
+  if(!['all',50,10].includes(b.range)||!['all','practice','lan'].includes(b.mode))
+   return apiError(res,400,'统计范围无效。');
+  return res.end(JSON.stringify(accounts.statistics(accountId,b.mode,b.range,ruleset)));
+ }
+ if(b.op==='savedReplay')return sendSavedReplay(res,accountId,b.matchId,ruleset);
 
  const groupCode=b.op==='join'&&typeof b.code==='string'
   ?b.code.toUpperCase().replace(/[\s-]/g,'').replace(/O/g,'0').replace(/[IL]/g,'1'):'';
@@ -417,7 +441,7 @@ async function handleRequest(req,res){
   do{code=crypto.randomInt(100000,1000000).toString()}while(rooms.has(code));
   const practice=desktopHome&&b.practice===true;
   const address=practice?null:groupAddress;
-  r={code,address,groupCode:address?groupRoomCode(code):undefined,practice,seats:[]};
+  r={code,address,groupCode:address?groupRoomCode(code):undefined,practice,ruleset,seats:[]};
  }
  function roomClosed(message){
   res.statusCode=404;
@@ -470,7 +494,7 @@ async function handleRequest(req,res){
  if(b.op==='replay'){
   if(!r.completed)throw Error('半庄结束后才能查看牌谱');
   applyRankResults(r);
-  return sendSavedReplay(res,accountId,r.completed.id);
+  return sendSavedReplay(res,accountId,r.completed.id,r.ruleset);
  }
  if(b.op==='act'){
   const p=s.pending;

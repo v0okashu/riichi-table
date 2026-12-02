@@ -4,6 +4,7 @@ const path = require('node:path');
 const {gzipSync,gunzipSync} = require('node:zlib');
 const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
+const { summarizeStatistics } = require('./statistics');
 
 const rankRules = [
  {name:'小小狗', promoteAt:0, demoteBelow:null},
@@ -13,7 +14,26 @@ const rankRules = [
  {name:'狗王', promoteAt:200, demoteBelow:-180},
  {name:'最狗位', promoteAt:null, demoteBelow:-150}
 ];
+const rankRulesByRuleset = {
+ mleague:rankRules,
+ saikouisen:[
+  {name:'D', promoteAt:0, demoteBelow:null},
+  {name:'C', promoteAt:30, demoteBelow:-100},
+  {name:'B2', promoteAt:50, demoteBelow:-100},
+  {name:'B1', promoteAt:100, demoteBelow:-120},
+  {name:'A2', promoteAt:150, demoteBelow:-150},
+  {name:'A1', promoteAt:180, demoteBelow:-150},
+  {name:'最高位', promoteAt:null, demoteBelow:-150}
+ ]
+};
 const windowSize = 10;
+function nextRank(ruleset,rank,count,points){
+ if(count!==windowSize)return rank;
+ const {promoteAt,demoteBelow}=rankRulesByRuleset[ruleset][rank];
+ if(promoteAt!==null&&points>=promoteAt*10)return rank+1;
+ if(demoteBelow!==null&&points<demoteBelow*10)return rank-1;
+ return rank;
+}
 const sessionLifetime = 30 * 24 * 60 * 60;
 const scrypt = promisify(crypto.scrypt);
 const digest = token => crypto.createHash('sha256').update(token).digest('hex');
@@ -23,8 +43,9 @@ const validNickname = nickname => typeof nickname==='string'&&nickname.trim()===
 const lanPayload = ({code,challenge,audience,publicKey,username,nickname}) => Buffer.from(JSON.stringify([
  'wangwang-lan-v1',code,challenge,audience,publicKey,username,nickname
 ]));
-const profilePayload = ({publicKey,nickname,rank,points,recentCount,revision}) => Buffer.from(JSON.stringify([
- 'wangwang-rank-profile-v1',publicKey,nickname,rank,points,recentCount,revision
+const profilePayload = ({ruleset,publicKey,nickname,rank,points,recentPoints,recentCount,revision}) => Buffer.from(JSON.stringify([
+ ...(ruleset?['wangwang-rank-profile-v2',ruleset,recentPoints]:['wangwang-rank-profile-v1']),
+ publicKey,nickname,rank,points,recentCount,revision
 ]));
 
 function verifyLanProof(proof){
@@ -41,8 +62,10 @@ function verifyLanSignature(signed,payload){
  }catch{return false;}
 }
 
-function validLanProfile(snapshot){
- return snapshot&&validNickname(snapshot.nickname)&&Number.isInteger(snapshot.rank)&&rankRules[snapshot.rank]&&
+function validLanProfile(snapshot,ruleset){
+ return snapshot&&(snapshot.ruleset??'mleague')===ruleset&&validNickname(snapshot.nickname)&&
+  Number.isInteger(snapshot.rank)&&rankRulesByRuleset[ruleset][snapshot.rank]&&
+  (ruleset==='mleague'||Number.isFinite(snapshot.recentPoints))&&
   Number.isFinite(snapshot.points)&&Number.isInteger(snapshot.recentCount)&&snapshot.recentCount>=0&&snapshot.recentCount<=windowSize&&Number.isSafeInteger(snapshot.revision)&&
   snapshot.revision>=0&&verifyLanSignature(snapshot,profilePayload);
 }
@@ -73,6 +96,12 @@ function openAccounts(file) {
    names TEXT NOT NULL, final TEXT NOT NULL, round_count INTEGER NOT NULL,
    replay BLOB NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS completed_match_rules (
+   match_id TEXT PRIMARY KEY REFERENCES completed_matches(id) ON DELETE CASCADE, ruleset TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS saikouisen_ranks (
+   account_id INTEGER PRIMARY KEY REFERENCES accounts(id), rank INTEGER NOT NULL, stage INTEGER NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS ranked_recent ON ranked_matches(account_id, stage, seq DESC);
   CREATE TABLE IF NOT EXISTS drill_progress (
    account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, solved INTEGER NOT NULL,
@@ -102,6 +131,11 @@ function openAccounts(file) {
    revision INTEGER NOT NULL, snapshot TEXT NOT NULL,
    PRIMARY KEY(viewer,public_key)
   );
+  CREATE TABLE IF NOT EXISTS lan_saikouisen_profile_cache (
+   viewer INTEGER NOT NULL REFERENCES accounts(id), public_key TEXT NOT NULL,
+   revision INTEGER NOT NULL, snapshot TEXT NOT NULL,
+   PRIMARY KEY(viewer,public_key)
+  );
   CREATE TABLE IF NOT EXISTS lan_sync_cursors (
    account_id INTEGER NOT NULL REFERENCES accounts(id), source TEXT NOT NULL, seq INTEGER NOT NULL,
    PRIMARY KEY(account_id,source)
@@ -126,20 +160,36 @@ function openAccounts(file) {
  const removeSession = db.prepare('DELETE FROM sessions WHERE hash=?');
  const history = db.prepare(`
   SELECT count(*) AS count, coalesce(sum(points),0) AS points FROM (
-   SELECT points FROM ranked_matches WHERE account_id=? AND stage=? ORDER BY seq DESC LIMIT ?
+   SELECT r.points FROM ranked_matches r LEFT JOIN completed_match_rules q USING(match_id)
+   WHERE r.account_id=? AND r.stage=? AND COALESCE(q.ruleset,'mleague')=? ORDER BY r.seq DESC LIMIT ?
   )
  `);
- const stageTotal = db.prepare('SELECT coalesce(sum(points),0) AS points FROM ranked_matches WHERE account_id=? AND stage=?');
+ const stageTotal = db.prepare(`SELECT coalesce(sum(r.points),0) AS points FROM ranked_matches r
+  LEFT JOIN completed_match_rules q USING(match_id) WHERE r.account_id=? AND r.stage=? AND COALESCE(q.ruleset,'mleague')=?`);
  const insertResult = db.prepare(`
   INSERT INTO ranked_matches(account_id,match_id,stage,points) VALUES(?,?,?,?)
   ON CONFLICT(account_id,match_id) DO NOTHING
  `);
  const insertArchive = db.prepare(`INSERT INTO completed_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
- const archiveList = db.prepare(`SELECT m.id, m.played_at, m.account_ids, m.names, m.final, m.round_count
+ const saveMatchRules = db.prepare('INSERT OR IGNORE INTO completed_match_rules VALUES(?,?)');
+ const readMatchRules = db.prepare('SELECT ruleset FROM completed_match_rules WHERE match_id=?');
+ const archiveList = db.prepare(`SELECT m.id, m.played_at, m.account_ids, m.names, m.final, m.round_count,q.ruleset
   FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
-  WHERE r.account_id=? ORDER BY m.played_at DESC`);
- const archiveById = db.prepare(`SELECT m.* FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id WHERE r.account_id=? AND m.id=?`);
- const setRank = db.prepare('UPDATE accounts SET rank=?, stage=stage+1 WHERE id=?');
+  LEFT JOIN completed_match_rules q ON q.match_id=m.id
+  WHERE r.account_id=? AND COALESCE(q.ruleset,'mleague')=? ORDER BY m.played_at DESC,r.seq DESC`);
+ const archiveById = db.prepare(`SELECT m.*,q.ruleset FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
+  LEFT JOIN completed_match_rules q ON q.match_id=m.id WHERE r.account_id=? AND m.id=?`);
+ const archiveStatistics = db.prepare(`SELECT m.played_at,m.account_ids,m.final,m.replay,r.points,l.seat
+  FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
+  LEFT JOIN lan_ranked_matches l ON l.account_id=r.account_id AND l.match_id=r.match_id
+  LEFT JOIN completed_match_rules q ON q.match_id=m.id
+  WHERE r.account_id=? AND COALESCE(q.ruleset,'mleague')=? ORDER BY m.played_at DESC,r.seq DESC`);
+ const saikouisenRank = db.prepare('SELECT rank,stage FROM saikouisen_ranks WHERE account_id=?');
+ const writeRank = {
+  mleague:db.prepare('UPDATE accounts SET rank=?,stage=? WHERE id=?'),
+  saikouisen:db.prepare(`INSERT INTO saikouisen_ranks(rank,stage,account_id) VALUES(?,?,?)
+   ON CONFLICT(account_id) DO UPDATE SET rank=excluded.rank,stage=excluded.stage`)
+ };
  const readDrills = db.prepare('SELECT mode,solved FROM drill_progress WHERE account_id=?');
  const saveDrill = db.prepare(`INSERT INTO drill_progress VALUES(?,?,?)
   ON CONFLICT(account_id,mode) DO UPDATE SET solved=MAX(solved,excluded.solved)`);
@@ -163,51 +213,113 @@ function openAccounts(file) {
   ON CONFLICT(account_id,match_id) DO UPDATE SET hosted=MAX(hosted,excluded.hosted)`);
  const lanSeat = db.prepare('SELECT seat FROM lan_ranked_matches WHERE account_id=? AND match_id=?');
  const rankRevision = db.prepare('SELECT count(*) AS count FROM ranked_matches WHERE account_id=?');
- const saveLanProfile = db.prepare(`INSERT INTO lan_profile_cache VALUES(?,?,?,?)
-  ON CONFLICT(viewer,public_key) DO UPDATE SET revision=excluded.revision,snapshot=excluded.snapshot
-  WHERE excluded.revision>lan_profile_cache.revision`);
- const cachedProfile = db.prepare('SELECT snapshot,revision FROM lan_profile_cache WHERE viewer=? AND public_key=?');
- const cachedPeers = db.prepare('SELECT snapshot FROM lan_profile_cache WHERE viewer=?');
+ const profileCaches=Object.fromEntries(Object.entries({
+  mleague:'lan_profile_cache',saikouisen:'lan_saikouisen_profile_cache'
+ }).map(([ruleset,table])=>[ruleset,{
+  save:db.prepare(`INSERT INTO ${table} VALUES(?,?,?,?)
+   ON CONFLICT(viewer,public_key) DO UPDATE SET revision=excluded.revision,snapshot=excluded.snapshot
+   WHERE excluded.revision>${table}.revision`),
+  read:db.prepare(`SELECT snapshot FROM ${table} WHERE viewer=? AND public_key=?`),
+  peers:db.prepare(`SELECT snapshot FROM ${table} WHERE viewer=?`)
+ }]));
  const lanCursor = db.prepare('SELECT seq FROM lan_sync_cursors WHERE account_id=? AND source=?');
  const saveLanCursor = db.prepare(`INSERT INTO lan_sync_cursors VALUES(?,?,?)
   ON CONFLICT(account_id,source) DO UPDATE SET seq=MAX(seq,excluded.seq)`);
- const nextLanArchive = db.prepare(`SELECT r.seq,m.* FROM ranked_matches r
+ const nextLanArchive = db.prepare(`SELECT r.seq,m.*,q.ruleset FROM ranked_matches r
   JOIN lan_ranked_matches l ON r.account_id=l.account_id AND r.match_id=l.match_id
   JOIN completed_matches m ON r.match_id=m.id
+  LEFT JOIN completed_match_rules q ON q.match_id=m.id
   WHERE r.account_id=? AND r.seq>? AND l.hosted=1 ORDER BY r.seq LIMIT 1`);
+ migrateSharedRanks();
 
- function profile(id) {
+ function migrateSharedRanks(){
+  const key='separate-rule-ranks-v1';
+  const done=db.prepare('SELECT 1 FROM lan_metadata WHERE name=?');
+  if(done.get(key))return;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   if(!done.get(key)){
+    const affected=db.prepare(`SELECT DISTINCT account_id FROM ranked_matches
+     JOIN completed_match_rules USING(match_id) WHERE ruleset='saikouisen'`).all();
+    const results=db.prepare(`SELECT r.seq,r.points,COALESCE(q.ruleset,'mleague') AS ruleset,l.hosted
+     FROM ranked_matches r LEFT JOIN completed_match_rules q ON q.match_id=r.match_id
+     LEFT JOIN lan_ranked_matches l ON l.account_id=r.account_id AND l.match_id=r.match_id
+     WHERE r.account_id=? ORDER BY r.seq`);
+    const place=db.prepare('UPDATE ranked_matches SET stage=? WHERE seq=?');
+    for(const {account_id:id} of affected){
+     const stages={mleague:{rank:0,stage:0,recent:[]},saikouisen:{rank:0,stage:0,recent:[]}};
+     const guest=Boolean(linkedKey.get(id));
+     for(const {seq,points,ruleset,hosted} of results.all(id)){
+      const current=stages[ruleset];
+      place.run(current.stage,seq);
+      if(guest&&hosted)continue;
+      current.recent.push(points);
+      if(current.recent.length>windowSize)current.recent.shift();
+      const rank=nextRank(ruleset,current.rank,current.recent.length,current.recent.reduce((sum,p)=>sum+p,0));
+      if(rank!==current.rank){
+       current.rank=rank;
+       current.stage++;
+       current.recent=[];
+      }
+     }
+     for(const [ruleset,{rank,stage}] of Object.entries(stages))writeRank[ruleset].run(rank,stage,id);
+    }
+    db.prepare("INSERT INTO lan_metadata VALUES(?,'1')").run(key);
+   }
+   db.exec('COMMIT');
+  }catch(error){
+   db.exec('ROLLBACK');
+   throw error;
+  }
+ }
+
+ function rankState(account,ruleset){
+  return ruleset==='mleague'?account:saikouisenRank.get(account.id)??{rank:0,stage:0};
+ }
+ function profile(id,ruleset='mleague') {
+  const account=byId.get(id), ladder=rankRulesByRuleset[ruleset];
   const remote=linkedKey.get(id);
   if(remote){
-   const saved=cachedProfile.get(id,remote.public_key);
+   const saved=profileCaches[ruleset].read.get(id,remote.public_key);
    if(saved){
     const value=JSON.parse(saved.snapshot);
-    return {id,nickname:value.nickname,rank:rankRules[value.rank].name,recentCount:value.recentCount,
-     recentPoints:value.points,...(value.rank===rankRules.length-1?{topPoints:value.points}:{})};
+    return {id,nickname:value.nickname,rank:ladder[value.rank].name,recentCount:value.recentCount,
+     recentPoints:ruleset==='mleague'?value.points:value.recentPoints,
+     ...(value.rank===ladder.length-1?{topPoints:value.points}:{})};
    }
+   return {id,nickname:account.nickname,rank:ladder[0].name,recentCount:0,recentPoints:0};
   }
-  return accountProfile(byId.get(id));
+  return accountProfile(account,ruleset);
  }
+ const profiles=id=>({mleague:profile(id),saikouisen:profile(id,'saikouisen')});
 
- function accountProfile(account) {
+ function accountProfile(account,ruleset) {
   const {id}=account;
-  const recent = history.get(id,account.stage,windowSize);
-  return {id,nickname:account.nickname,rank:rankRules[account.rank].name,recentCount:recent.count,
+  const {rank,stage}=rankState(account,ruleset);
+  const ladder=rankRulesByRuleset[ruleset];
+  const recent = history.get(id,stage,ruleset,windowSize);
+  const {name,promoteAt}=ladder[rank];
+  const nextPromotion=recent.count===windowSize&&promoteAt!==null
+   ?{nextPromotionPoints:(promoteAt*10-history.get(id,stage,ruleset,windowSize-1).points)/10}
+   :{};
+  return {id,nickname:account.nickname,rank:name,recentCount:recent.count,
    recentPoints:recent.points/10,
-   ...(account.rank===rankRules.length-1?{topPoints:stageTotal.get(id,account.stage).points/10}:{})};
+   ...nextPromotion,
+   ...(rank===ladder.length-1?{topPoints:stageTotal.get(id,stage,ruleset).points/10}:{})};
  }
 
- function leaderboard(viewerId) {
+ function leaderboard(viewerId,ruleset='mleague') {
+  const ladder=rankRulesByRuleset[ruleset];
   const accounts=allAccounts.all();
   const keys=new Set(accounts.map(account=>account.public_key));
   const locals=accounts.map(account=>{
-   const current=accountProfile(account);
-   return {rankIndex:account.rank,nickname:current.nickname,rank:current.rank,
+   const current=accountProfile(account,ruleset);
+   return {rankIndex:rankState(account,ruleset).rank,nickname:current.nickname,rank:current.rank,
     points:current.topPoints??current.recentPoints,isSelf:account.id===viewerId};
   });
   const selfKey=linkedKey.get(viewerId)?.public_key;
-  const peers=cachedPeers.all(viewerId).map(row=>JSON.parse(row.snapshot)).filter(peer=>!keys.has(peer.publicKey)).map(peer=>({
-   rankIndex:peer.rank,rank:rankRules[peer.rank].name,nickname:peer.nickname,points:peer.points,
+  const peers=profileCaches[ruleset].peers.all(viewerId).map(row=>JSON.parse(row.snapshot)).filter(peer=>!keys.has(peer.publicKey)).map(peer=>({
+   rankIndex:peer.rank,rank:ladder[peer.rank].name,nickname:peer.nickname,points:peer.points,
    isSelf:selfKey===peer.publicKey
   }));
   return locals.concat(peers).sort((a,b)=>b.rankIndex-a.rankIndex||b.points-a.points)
@@ -260,7 +372,7 @@ function openAccounts(file) {
   if(!validUsername(username))throw Error('请在本机登录后加入房间');
   const key=ensurePlayerKey(id);
   const proof={username,nickname,publicKey:key.public_key,code,challenge,audience};
-  return {...proof,signature:crypto.sign(null,lanPayload(proof),key.private_key).toString('base64url'),stats:lanProfile(id)};
+  return {...proof,signature:crypto.sign(null,lanPayload(proof),key.private_key).toString('base64url'),stats:lanProfileBundle(id)};
  }
 
  function acceptLanProof(proof,legacyId,canEnter){
@@ -281,18 +393,26 @@ function openAccounts(file) {
   return session(id);
  }
 
- function lanProfile(id,createKey=true){
+ function lanProfile(id,ruleset,createKey){
   const remote=linkedKey.get(id);
   if(remote){
-   const saved=cachedProfile.get(id,remote.public_key);
+   const saved=profileCaches[ruleset].read.get(id,remote.public_key);
    return saved?JSON.parse(saved.snapshot):null;
   }
   const key=createKey?ensurePlayerKey(id):playerKey.get(id);
   if(!key)return null;
-  const account=byId.get(id),current=accountProfile(account);
-  const snapshot={publicKey:key.public_key,nickname:current.nickname,rank:account.rank,
-   points:current.topPoints??current.recentPoints,recentCount:current.recentCount,revision:rankRevision.get(id).count};
+  const account=byId.get(id),current=accountProfile(account,ruleset);
+  const snapshot={publicKey:key.public_key,nickname:current.nickname,rank:rankState(account,ruleset).rank,
+   points:current.topPoints??current.recentPoints,recentCount:current.recentCount,
+   // The first separated snapshot must replace pre-split caches even when no new game was played.
+   revision:rankRevision.get(id).count+1,
+   ...(ruleset==='saikouisen'?{ruleset,recentPoints:current.recentPoints}:{})};
   return {...snapshot,signature:crypto.sign(null,profilePayload(snapshot),key.private_key).toString('base64url')};
+ }
+ function lanProfileBundle(id,createKey=true){
+  const mleague=lanProfile(id,'mleague',createKey);
+  const saikouisen=lanProfile(id,'saikouisen',false);
+  return mleague||saikouisen?{...mleague,publicKey:(mleague??saikouisen).publicKey,saikouisen}:null;
  }
 
  function publishLanProfile(id,snapshot){
@@ -301,11 +421,13 @@ function openAccounts(file) {
  }
 
  function rememberLanPeers(viewer,snapshots){
-  for(const snapshot of snapshots){
-   if(typeof snapshot?.publicKey!=='string')continue;
-   const previous=cachedProfile.get(viewer,snapshot.publicKey);
-   if((!previous||snapshot.revision>previous.revision)&&validLanProfile(snapshot))
-    saveLanProfile.run(viewer,snapshot.publicKey,snapshot.revision,JSON.stringify(snapshot));
+  for(const bundle of snapshots){
+   if(typeof bundle?.publicKey!=='string')continue;
+   const {saikouisen,...mleague}=bundle;
+   for(const [ruleset,snapshot] of Object.entries({mleague,saikouisen})){
+    if(snapshot?.publicKey===bundle.publicKey&&validLanProfile(snapshot,ruleset))
+     profileCaches[ruleset].save.run(viewer,snapshot.publicKey,snapshot.revision,JSON.stringify(snapshot));
+   }
   }
  }
 
@@ -329,7 +451,7 @@ function openAccounts(file) {
   accountIds[match.viewer]=id;
   const result=applyMatch(match.id,[{id,points:match.final[match.viewer]}],{...match,accountIds,lan:true})[id];
   saveLanCursor.run(id,source,seq);
-  return {id:match.id,result,stats:lanProfile(id)};
+  return {id:match.id,result,stats:lanProfileBundle(id)};
  }
 
  function accountId(token) {
@@ -343,11 +465,11 @@ function openAccounts(file) {
  function matchSummary(row,id){
   const viewer=lanSeat.get(id,row.id)?.seat??JSON.parse(row.account_ids).indexOf(id);
   return {id:row.id,at:row.played_at,viewer,
-   names:JSON.parse(row.names),final:JSON.parse(row.final),roundCount:row.round_count};
+   names:JSON.parse(row.names),final:JSON.parse(row.final),roundCount:row.round_count,ruleset:row.ruleset??'mleague'};
  }
 
- function matches(id){
-  return archiveList.all(id).map(row=>matchSummary(row,id));
+ function matches(id,ruleset='mleague'){
+  return archiveList.all(id,ruleset).map(row=>matchSummary(row,id));
  }
 
  function savedMatch(id,matchId){
@@ -356,32 +478,47 @@ function openAccounts(file) {
   return {...matchSummary(row,id),...JSON.parse(gunzipSync(row.replay).toString('utf8'))};
  }
 
+ function statistics(id,mode,limit,ruleset='mleague'){
+  function* selectedMatches(){
+   let count=0;
+   for(const row of archiveStatistics.iterate(id,ruleset)){
+    const seats=JSON.parse(row.account_ids);
+    const kind=row.seat!=null?'lan':seats.filter(Number.isInteger).length===1?'practice':'online';
+    if(mode!=='all'&&mode!==kind)continue;
+    const {record}=JSON.parse(gunzipSync(row.replay));
+    yield {record,viewer:row.seat??seats.indexOf(id),final:JSON.parse(row.final),point:row.points,at:row.played_at};
+    if(++count===limit)break;
+   }
+  }
+  return summarizeStatistics(selectedMatches());
+ }
+
  function applyMatch(matchId, participants, archive) {
   const packed=archive && gzipSync(JSON.stringify({record:archive.record,walls:archive.walls}));
   const changes = {};
   db.exec('BEGIN IMMEDIATE');
   try {
-   if(archive)insertArchive.run(matchId,archive.at,JSON.stringify(archive.accountIds),
-    JSON.stringify(archive.record.player),JSON.stringify(archive.final),archive.record.log.length,packed);
+   if(archive){
+    const inserted=insertArchive.run(matchId,archive.at,JSON.stringify(archive.accountIds),
+     JSON.stringify(archive.record.player),JSON.stringify(archive.final),archive.record.log.length,packed);
+    if(inserted.changes&&archive.ruleset==='saikouisen')saveMatchRules.run(matchId,archive.ruleset);
+   }
+   const ruleset=readMatchRules.get(matchId)?.ruleset??'mleague';
    for(const {id,points} of participants){
-    const {rank,stage} = byId.get(id);
-    const {name,promoteAt,demoteBelow} = rankRules[rank];
+    const {rank,stage}=rankState(byId.get(id),ruleset);
+    const {name}=rankRulesByRuleset[ruleset][rank];
     const inserted = insertResult.run(id,matchId,stage,Math.round(points*10));
     if(archive?.lan)saveLanResult.run(id,matchId,archive.hosted?1:0,archive.accountIds.indexOf(id));
     // The host keeps this guest's replay and result, while the guest's own account settles its rank.
     if(archive?.hosted&&linkedKey.get(id)){
-     const current=profile(id);
+     const current=profile(id,ruleset);
      changes[id]={profile:current,previousRank:current.rank,windowPoints:current.recentPoints};
      continue;
     }
-    const recent = history.get(id,stage,windowSize);
-    let next = rank;
-    if(inserted.changes && recent.count===windowSize){
-     if(promoteAt!==null && recent.points>=promoteAt*10)next++;
-     else if(demoteBelow!==null && recent.points<demoteBelow*10)next--;
-    }
-    if(next!==rank)setRank.run(next,id);
-    changes[id]={profile:profile(id),previousRank:name,windowPoints:recent.points/10};
+    const recent=history.get(id,stage,ruleset,windowSize);
+    const next=inserted.changes?nextRank(ruleset,rank,recent.count,recent.points):rank;
+    if(next!==rank)writeRank[ruleset].run(next,stage+1,id);
+    changes[id]={profile:profile(id,ruleset),previousRank:name,windowPoints:recent.points/10};
    }
    db.exec('COMMIT');
    return changes;
@@ -406,13 +543,13 @@ function openAccounts(file) {
   }
  }
 
- return {authenticate,accountId,logout,profile,leaderboard,applyMatch,matches,savedMatch,drillProgress,solveDrill,
+ return {authenticate,accountId,logout,profile,profiles,leaderboard,applyMatch,matches,savedMatch,statistics,drillProgress,solveDrill,
   recordDrillMiss:(id,mode,bankIndex,limit)=>addDrillMiss.get(id,mode,bankIndex,limit).misses,
   drillFavorites:id=>readDrillFavorites.all(id),
   isDrillFavorite:(id,mode,bankIndex)=>Boolean(readDrillFavorite.get(id,mode,bankIndex)),
   setDrillFavorite:(id,mode,bankIndex,favorite)=>(favorite?addDrillFavorite:removeDrillFavorite).run(id,mode,bankIndex),
-  signLanProof,acceptLanProof,lanProfile,publishLanProfile,rememberLanPeers,lanFeed,lanSource,importLanMatch,
+  signLanProof,acceptLanProof,lanProfileBundle,publishLanProfile,rememberLanPeers,lanFeed,lanSource,importLanMatch,
   lanCursor:(id,source)=>lanCursor.get(id,source)?.seq??0};
 }
 
-module.exports = {openAccounts,sessionLifetime,rankRules,verifyLanProof};
+module.exports = {openAccounts,sessionLifetime,rankRules,rankRulesByRuleset,verifyLanProof};

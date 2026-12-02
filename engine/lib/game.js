@@ -653,7 +653,7 @@ module.exports = class Game {
         else        this.delay(()=>this.qipai(), 0);
     }
 
-    jieju() {
+    jieju(settledPoints) {
 
         let model = this._model;
 
@@ -668,7 +668,8 @@ module.exports = class Game {
                 }
             }
         }
-        defen[paiming[0]] += model.lizhibang * 1000;
+        if (! this._rule['終局時の供託を残す'])
+            defen[paiming[0]] += model.lizhibang * 1000;
         this._paipu.defen = defen;
 
         let rank = [0,0,0,0];
@@ -686,7 +687,7 @@ module.exports = class Game {
             if (round) point[id] = Math.round(point[id]);
             point[paiming[0]] -= point[id];
         }
-        this._paipu.point = point.map(p=> p.toFixed(round ? 0 : 1));
+        this._paipu.point = (settledPoints ?? point).map(p=> p.toFixed(round ? 0 : 1));
 
         let paipu = { jieju: this._paipu };
 

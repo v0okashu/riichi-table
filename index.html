@@ -8,7 +8,7 @@
 .seat{--angle:0deg}.seat[data-seat="1"]{--angle:-90deg}.seat[data-seat="2"]{--angle:180deg}.seat[data-seat="3"]{--angle:90deg}.front{height:55px;display:grid;place-items:center}.front img{transform:rotate(var(--angle));width:100%;max-width:42px}.seat:is([data-seat="1"],[data-seat="3"]) .river{grid-template-columns:repeat(auto-fit,minmax(0,54px));grid-auto-columns:minmax(0,54px)}.seat:is([data-seat="1"],[data-seat="3"]) .front{height:42px}.seat:is([data-seat="1"],[data-seat="3"]) .front img{width:76%}.seat small img{transform:rotate(var(--angle));margin:3px}
 .stick{display:inline-block;width:48px;height:8px;border-radius:3px;background:radial-gradient(circle,#bc322b 2px,transparent 2.6px) center/100% 100%,linear-gradient(#fffdf2,#ddd5ba);box-shadow:0 2px 3px #102c25;vertical-align:middle}.flight{position:fixed;pointer-events:none;z-index:20}#pot{display:inline-block}.top{flex-wrap:wrap}.top h2{margin-right:auto}
 .backs,.melds,.meld,.winhand{display:flex;align-items:center;flex-wrap:wrap}.backs{clear:both;flex-wrap:nowrap;margin:7px 0;gap:0}.backs .model{width:min(6.7%,19px)}.seat[data-seat="2"] .backs .model{transform:rotate(180deg)}.seat:is([data-seat="1"],[data-seat="3"]) .backs .model{transform:rotate(var(--angle)) scale(.82)}.melds{gap:7px}.meld .model{width:24px}.meld .called{transform:rotate(-90deg);margin:0 4px}.actions .claim{background:#aa3628;color:#fffbea;font-size:21px;padding:12px 19px;min-height:52px;border:2px solid #f3c879}.announcement{pointer-events:none;position:fixed;z-index:25;top:36%;left:50%;transform:translateX(-50%);text-align:center;color:#ffefc6;background:#28362bf5;border-block:3px solid #e5bd72;padding:10px 50px;animation:announce 1.35s both}.announcement small,.announcement b{display:block}.announcement b{font:bold 54px serif}@keyframes announce{0%{opacity:0;translate:0 18px}18%,82%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -8px}}.settlement{padding:clamp(16px,4vw,44px);background:#1c4035;border:1px solid #9e9367;border-radius:14px}.settlement h1{font-size:clamp(32px,5vw,55px)}.winhand{margin:22px 0;gap:2px}.winhand .model{width:clamp(25px,4.1vw,52px)}.winning,.winhand .meld{margin-left:8px}.settlement h2{color:#f5d591;margin-bottom:12px}.settlement h2 small{font-size:18px}.yaku{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}.yaku span{padding:5px 8px;background:#305345}.payout{display:flex;justify-content:space-between;border-top:1px solid #526a59;padding:8px 0}.settlement button{margin-top:14px}@media(prefers-reduced-motion:reduce){.announcement{animation:none}}
-</style><link rel="stylesheet" href="/table.css"><header><span class="seal">汪</span><b>汪汪队</b><span>立直对局室</span><small>M.LEAGUE 规则</small></header><main>
+</style><link rel="stylesheet" href="/table.css"><header><span class="seal">汪</span><b>汪汪队</b><span>立直对局室</span><small>四人立直麻将</small></header><main>
 <section id="account-gate" class="panel" hidden>
  <div class="account-tabs"><button id="login-tab" type="button" aria-pressed="true">登录</button><button id="register-tab" type="button" aria-pressed="false">注册</button></div>
  <form id="account-form">
@@ -19,9 +19,37 @@
   <button id="account-submit" class="wide">登录</button>
  </form>
 </section>
-<section id="lobby" hidden><div><div class="art" aria-hidden="true"></div><h1>好友牌桌</h1><p>四人立直麻将 · 东南半庄 · 赤牌三枚</p></div><div class="panel"><h2>入座</h2><div id="account-profile"></div><div id="group-recovery" hidden><p role="status">正在重连原房间…</p><button class="secondary" type="button" id="cancel-group-recovery">取消重连</button></div><div class="lobby-primary"><button class="wide" id="create">创建房间</button><button type="button" class="wide secondary" id="open-drill">闯关练习</button></div><div class="lobby-links"><button type="button" class="secondary" data-open-replays>牌谱</button><button type="button" class="secondary" id="open-leaderboard">排行榜</button></div><form id="join-form"><label for="code">已有房间号</label><div class="join"><input id="code" maxlength="32" placeholder="输入房间号" required><button class="secondary" id="join" type="submit">加入</button></div></form></div></section>
-<section id="leaderboard" hidden><div class="top"><h2>排行榜</h2><button type="button" class="secondary" id="leaderboard-back">返回大厅</button></div><div class="panel" id="leaderboard-content"></div></section>
-<section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
+<section id="lobby" hidden>
+ <div class="lobby-identity">
+  <div class="lobby-intro"><div class="art" aria-hidden="true"></div><h1>好友牌桌</h1><p>四人立直麻将 · 东南半庄</p></div>
+  <nav class="lobby-links" aria-label="大厅功能">
+   <button type="button" class="secondary" id="open-leaderboard">排行榜</button>
+   <button type="button" class="secondary" data-open-replays>牌谱</button>
+   <button type="button" class="secondary" id="open-dressing">装扮</button>
+  </nav>
+ </div>
+ <div class="panel">
+  <h2>入座</h2><div id="account-profile"></div>
+  <div id="group-recovery" hidden><p role="status">正在重连原房间…</p><button class="secondary" type="button" id="cancel-group-recovery">取消重连</button></div>
+  <div class="lobby-primary">
+   <button type="button" id="create">M.LEAGUE 开房</button>
+   <button type="button" id="open-saikouisen" aria-haspopup="dialog" aria-controls="saikouisen-rules">最高位战</button>
+   <button type="button" class="secondary" id="open-drill">闯关练习</button>
+  </div>
+  <form id="join-form"><label for="code">已有房间号</label><div class="join"><input id="code" maxlength="32" placeholder="输入房间号" required><button class="secondary" id="join" type="submit">加入</button></div></form>
+ </div>
+</section>
+<section id="dressing" hidden aria-labelledby="dressing-title">
+ <div class="top"><h2 id="dressing-title" tabindex="-1">装扮</h2><button type="button" class="secondary" id="dressing-back">返回大厅</button></div>
+ <div class="dressing-styles" role="group" aria-label="麻将牌样式">
+  <button class="dressing-style" type="button" data-tile-sample="classic" aria-label="原版黄背" aria-pressed="true"><span class="dressing-sample" aria-hidden="true"></span><strong>原版黄背</strong></button>
+  <button class="dressing-style" type="button" data-tile-sample="blue" aria-label="白面蓝背" aria-pressed="false"><span class="dressing-sample" aria-hidden="true"></span><strong>白面蓝背</strong></button>
+ </div>
+ <p id="dressing-status" role="status"></p>
+</section>
+<section id="leaderboard" hidden><div class="top"><h2>排行榜</h2><div id="leaderboard-rules"></div><button type="button" class="secondary" id="leaderboard-back">返回大厅</button></div><div class="panel" id="leaderboard-content"></div></section>
+<section id="statistics" hidden></section>
+<section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="room-rules" hidden aria-haspopup="dialog" aria-controls="saikouisen-rules">规则对照</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
 <footer>汪汪队　 /　 四人对战 Demo　　 <a href="https://m-league.jp/about/" target="_blank" rel="noreferrer">M.LEAGUE 官方规则</a><button id="open-support" class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="support-author">支持作者</button><button class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="feedback">提提建议</button></footer>
 <dialog id="support-author" class="footer-dialog" aria-labelledby="support-title" aria-describedby="support-thanks">
  <div class="footer-dialog-heading"><h2 id="support-title">支持作者</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
@@ -32,8 +60,30 @@
  <div class="footer-dialog-heading"><h2 id="feedback-title">提提建议</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
  <dl class="feedback-contacts"><dt>邮箱</dt><dd>wjx3253814211@163.com</dd><dt>QQ</dt><dd>3253814211</dd></dl>
 </dialog>
+<dialog id="saikouisen-rules" class="footer-dialog rules-dialog" aria-labelledby="saikouisen-title">
+ <div class="footer-dialog-heading">
+  <h2 id="saikouisen-title">最高位战规则对照</h2>
+  <form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form>
+ </div>
+ <table aria-label="最高位战与 M.LEAGUE 的主要规则区别">
+  <thead><tr><th scope="col">项目</th><th scope="col">最高位战</th><th scope="col">M.LEAGUE</th></tr></thead>
+  <tbody>
+   <tr><th scope="row">起点 / 返还基准</th><td>30,000 / 30,000</td><td>25,000 / 30,000</td></tr>
+   <tr><th scope="row">赤宝牌</th><td>无</td><td>万、筒、索各一张赤五</td></tr>
+   <tr><th scope="row">半庄顺位加减分</th><td>+30 / +10 / −10 / −30</td><td>+50 / +10 / −10 / −30</td></tr>
+   <tr><th scope="row">终局剩余供托</th><td>留在桌上</td><td>计入第一名</td></tr>
+   <tr><th scope="row">役满包牌</th><td>无</td><td>大三元、大四喜有责任支付</td></tr>
+  </tbody>
+ </table>
+ <p>两种规则都保留一发、里宝、杠宝、满贯切上和听牌连庄。最高位战的段位、战绩和牌谱独立记录。</p>
+ <div class="rules-dialog-actions">
+  <a href="https://saikouisen.com/about/rules/" target="_blank" rel="noreferrer">最高位战官方规则</a>
+  <button type="button" id="create-saikouisen">创建最高位战房间</button>
+ </div>
+</dialog>
 <script src="/tiles.js"></script><script>
 const el=id=>document.getElementById(id), winds='东南西北';
+const rulesetName=ruleset=>ruleset==='saikouisen'?'最高位战':'M.LEAGUE';
 document.querySelectorAll('.lobby-footer-action').forEach(button=>{
  button.onclick=()=>el(button.getAttribute('aria-controls')).showModal();
 });
@@ -118,7 +168,7 @@ function resetTable(){
  el('room').hidden=true;
  el('play').replaceChildren();
 }
-let lanSyncPending,lanSyncAfter=0,localGroupProfile,localLanResult,syncedMatchId;
+let lanSyncPending,lanSyncAfter=0,localLanResult,syncedMatchId;
 function syncLanRoom(code,immediate=false){
  if(!desktop?.group||!code)return;
  if(lanSyncPending)return lanSyncPending;
@@ -127,7 +177,7 @@ function syncLanRoom(code,immediate=false){
  const matchId=st?.code===code?st.replayId:undefined;
  lanSyncPending=desktopRequest('syncGroup',{Text:code}).then(data=>{
   if(!data)return;
-  localGroupProfile=data.profile;
+  updateAccountRanks(data.profiles??{mleague:data.profile});
   if(data.latest)localLanResult=data.latest;
   const matched=matchId&&data.caughtUp&&syncedMatchId!==matchId;
   if(matched)syncedMatchId=matchId;
@@ -138,10 +188,6 @@ function syncLanRoom(code,immediate=false){
 async function returnToLobby(){
  if(st?.groupCode&&desktop?.group){
   await syncLanRoom(st.code,true);
-  if(localGroupProfile)el('account-profile').querySelector('.rank-summary').outerHTML=rankSummary(localGroupProfile);
- }else if(st?.rankResult){
-  profile=st.rankResult.profile;
-  el('account-profile').querySelector('.rank-summary').outerHTML=rankSummary(profile);
  }
  resetTable();
  if(invited){
@@ -151,7 +197,8 @@ async function returnToLobby(){
  }
  if(desktop&&!desktop.remember)await desktopRequest('forgetRoom').catch(()=>{});
  el('error').textContent='';
- if(profile&&el('replay').hidden&&el('leaderboard').hidden)el('lobby').hidden=false;
+ if(profile&&el('replay').hidden&&el('leaderboard').hidden&&el('statistics').hidden)el('lobby').hidden=false;
+ if(el('saikouisen-rules').open)el('saikouisen-rules').close();
 }
 async function requestRoom(op,extra){
  try{
@@ -171,9 +218,15 @@ async function requestRoom(op,extra){
   sessionStorage.setItem('table',JSON.stringify(auth));
   if(st?.matchId!==data.matchId)resetTableEffects();
   const needsSync=st?.code!==data.code||st?.replayId!==data.replayId;
+  const joiningSaikouisen=op==='join'&&st?.code!==data.code&&data.ruleset==='saikouisen';
   st=data;
   const snapshot=JSON.stringify(st);
-  if(last!==snapshot){last=snapshot;render()}
+  if(last!==snapshot){
+   last=snapshot;
+   if(data.rankResult&&!desktop?.group)updateAccountRanks({[data.ruleset??'mleague']:data.rankResult.profile});
+   render();
+  }
+  if(joiningSaikouisen)showSaikouisenRules(false);
   if(data.groupCode)syncLanRoom(data.code,needsSync);
   el('error').textContent=notice;
  }catch(error){
@@ -237,7 +290,10 @@ function drawScreen(t,r){
   const [closed,...melds]=revealed.split(',');
   return '<div class="payout"><span>'+label+'</span><b>'+points+'</b></div><div class="winhand revealed">'+tiles(closed).map(tile).join('')+melds.filter(Boolean).map(meldGroup).join('')+'</div>';
  }).join('');
- if(r.chomboSeat!=null)return '<section class="settlement"><h1>诈立</h1><p>'+esc(t.players[r.chomboSeat].name)+' 扣除 20 个半庄总分。本局重打，本场数维持原值。</p>'+(next>=0?'<button data-i="'+next+'">确认</button>':'<p>等待其他玩家确认</p>')+'</section>';
+ if(r.chomboSeats?.length){
+  const names=r.chomboSeats.map(seat=>esc(t.players[seat].name)).join('、');
+  return '<section class="settlement"><h1>诈立</h1><p>'+names+' 各扣除 20 个半庄总分。本局重打，本场数维持原值。</p>'+(next>=0?'<button data-i="'+next+'">确认</button>':'<p>等待其他玩家确认</p>')+'</section>';
+ }
  return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>流局</h1>'+players+(next>=0?'<button data-i="'+next+'">确认结算</button>':'<p>等待其他玩家确认</p>')+'</section>';
 }
 function deadWall(t){
@@ -285,7 +341,8 @@ el('play').addEventListener('click',event=>{
 function tableMarkup(t,h,{reveal=false,interactive=true,replay=false,controls='',prompt=''}={}){
  function station(offset){
   const i=(t.l+offset)%4,p=t.players[i];
-  const rack=offset?'<div class="rack'+(reveal?' revealed-rack':'')+'">'+(reveal ? tiles(p.hand).map(tile).join('') : Array.from({length:p.count},()=>tile('back')).join(''))+'</div>':'<div class="hand">'+h+'</div>';
+  const visibleHand=reveal?p.hand:p.revealedHand;
+  const rack=offset?'<div class="rack'+(visibleHand?' revealed-rack':'')+'">'+(visibleHand ? tiles(visibleHand).map(tile).join('') : Array.from({length:p.count},()=>tile('back')).join(''))+'</div>':'<div class="hand">'+h+'</div>';
   return '<section class="station" data-seat="'+offset+'" style="--bearing:'+(-90*offset)+'deg">'+(i===0?'<span class="dealer-marker" role="img" aria-label="东家，庄家">东</span>':'')+rack+'<div class="mgroup">'+p.melds.map(meldGroup).join('')+'</div><div class="pool" style="--river-rows:'+Math.max(1,Math.ceil(p.river.filter(tile=>!/[+=-]$/.test(tile)).length/6))+'">'+riverMarkup(p.river,replay)+'</div></section>';
  }
  const dora='<p class="mobile-dora">表宝指示牌 '+t.dora.map(tileName).join('、')+'</p>';
@@ -351,8 +408,11 @@ function updateTableArea(container,markup){
  if(window.scrollX!==x||window.scrollY!==y)window.scrollTo(x,y);
 }
 function render(){
- if(!st||!el('replay').hidden||!el('leaderboard').hidden||!el('drill').hidden)return;
- el('lobby').hidden=true;el('room').hidden=false;el('title').textContent=st.practice?'本机练习':'房间 '+(st.groupCode||st.code);
+ if(!st||!el('replay').hidden||!el('leaderboard').hidden||!el('drill').hidden||!el('statistics').hidden)return;
+ el('dressing').hidden=true;
+ el('lobby').hidden=true;el('room').hidden=false;
+ el('title').textContent=rulesetName(st.ruleset)+' · '+(st.practice?'本机练习':'房间 '+(st.groupCode||st.code));
+ el('room-rules').hidden=st.ruleset!=='saikouisen';
  const copy=el('copy');
  if(copy.dataset.room!==st.code){
   copy.dataset.room=st.code;
@@ -377,8 +437,12 @@ function render(){
   scores.sort((a,b)=>b.points-a.points);
   const rows=scores.map(({name,points})=>'<p>'+esc(name)+'　'+points+' pt</p>').join('');
   const rankResult=desktop?.group&&st.groupCode?(localLanResult?.id===st.replayId?localLanResult.result:null):st.rankResult;
-  const rank=rankResult?rankSummary(rankResult.profile,rankResult):st.groupCode&&syncedMatchId===st.replayId&&localGroupProfile?rankSummary(localGroupProfile):st.groupCode?'<p role="status">正在同步本机段位与牌谱…</p>':'';
-  dest.innerHTML='<div class="panel"><h2>半庄成绩</h2>'+rows+rank+'<div class="replay-finish"><button id="again">返回房间</button><button data-open-replays>查看牌谱</button></div></div>';
+  const current=accountRanks[st.ruleset??'mleague'];
+  const rank=rankResult?rankSummary(rankResult.profile,rankResult,st.ruleset)
+   :st.groupCode&&syncedMatchId===st.replayId&&current?rankSummary(current,null,st.ruleset)
+   :st.groupCode?'<p role="status">正在同步本机段位与牌谱…</p>':'';
+  const sticks=st.remainingSticks?'<p>终局供托 '+st.remainingSticks+' 根留在桌上。</p>':'';
+  dest.innerHTML='<div class="panel"><h2>半庄成绩</h2>'+rows+sticks+rank+'<div class="replay-finish"><button id="again">返回房间</button><button data-open-replays>查看牌谱</button></div></div>';
   el('again').onclick=()=>call('returnRoom',{matchId:st.replayId});
   return;
  }
@@ -421,18 +485,30 @@ el('close-table').onclick=async()=>{
  try{await call(operation);}
  finally{button.disabled=false;}
 };
-el('create').onclick=async()=>{
- const button=el('create');
- if(!profile||button.disabled)return;
- if(!desktop?.network)return call('create');
- button.disabled=true;
+function showSaikouisenRules(creating){
+ el('create-saikouisen').hidden=!creating;
+ const dialog=el('saikouisen-rules');
+ if(!dialog.open)dialog.showModal();
+}
+el('open-saikouisen').onclick=()=>showSaikouisenRules(true);
+el('room-rules').onclick=()=>showSaikouisenRules(false);
+const roomButtons=[el('create'),el('open-saikouisen'),el('create-saikouisen')];
+async function createRoom(ruleset){
+ if(!profile||roomButtons.some(button=>button.disabled))return;
+ roomButtons.forEach(button=>button.disabled=true);
  el('error').textContent='';
  try{
+  if(!desktop?.network)return await call('create',{ruleset});
   await cancelGroupRecovery();
   const mode=await desktopRequest('host');
-  if(mode)await call('create',{practice:mode==='practice'});
+  if(mode)await call('create',{ruleset,practice:mode==='practice'});
  }catch(error){el('error').textContent=error.message}
- finally{button.disabled=false}
+ finally{roomButtons.forEach(button=>button.disabled=false)}
+}
+el('create').onclick=()=>createRoom('mleague');
+el('create-saikouisen').onclick=()=>{
+ el('saikouisen-rules').close();
+ return createRoom('saikouisen');
 };
 el('join-form').onsubmit=async event=>{
  event.preventDefault();
@@ -479,4 +555,4 @@ document.addEventListener('DOMContentLoaded',()=>{
  else restoreAccount();
  setInterval(()=>{if(profile&&auth.token)call('state')},400);
 });
-</script><script src="/account-ui.js"></script><script src="/replay.js"></script><script src="/drill-ui.js"></script><script src="/meshes.js"></script></html>
+</script><script src="/account-ui.js"></script><script src="/replay.js"></script><script src="/drill-ui.js"></script><script src="/statistics-ui.js"></script><script src="/meshes.js"></script></html>

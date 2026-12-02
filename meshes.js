@@ -8,27 +8,52 @@
 
  const gl = canvas.getContext('webgl', {alpha:true, antialias:true, premultipliedAlpha:false});
  if (!gl) return;
- const response = await fetch('/tiles.glb');
- if (!response.ok) throw Error('模型加载失败');
- const data = await response.arrayBuffer();
- const header = new DataView(data);
- const size = header.getUint32(12, true);
- const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 20, size)));
- const base = 28 + size;
- // All variants share the same solid envelope. Read its dimensions from the model.
- const bounds = doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION];
- const dimensions = bounds.max.map((max, axis) => max - bounds.min[axis]);
- const [widthMm, heightMm, depthMm] = dimensions.map(metres => metres * 1000);
- const buffers = doc.bufferViews.map(view => {
-  const buffer = gl.createBuffer();
-  gl.bindBuffer(view.target, buffer);
-  gl.bufferData(view.target, new Uint8Array(data, base + view.byteOffset, view.byteLength), gl.STATIC_DRAW);
-  return buffer;
- });
- const library = new Map(doc.meshes.map(mesh => [mesh.name, mesh.primitives[0]]));
+ // Both solid envelopes are also used by the CSS camera pins and tile placements.
+ const [widthMm, heightMm, depthMm] = [20.5, 28, 13.2];
+ const libraries = new Map();
+ const requested = new Set();
+ const root = document.documentElement;
+ const readyClass = {classic:'meshes-ready',blue:'blue-meshes-ready'};
+ async function loadTiles(style) {
+  if (requested.has(style)) return;
+  requested.add(style);
+  try {
+   const response = await fetch(style==='blue'?'/tiles-blue.glb':'/tiles.glb');
+   if (!response.ok) throw Error('模型加载失败');
+   const data = await response.arrayBuffer();
+   if (gl.isContextLost()) return;
+   const size = new DataView(data).getUint32(12,true);
+   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(data,20,size)));
+   const buffers = doc.bufferViews.map(({target,byteOffset,byteLength}) => {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(target,buffer);
+    gl.bufferData(target,new Uint8Array(data,28+size+byteOffset,byteLength),gl.STATIC_DRAW);
+    return buffer;
+   });
+   libraries.set(style,{
+    accessors:doc.accessors,buffers,
+    meshes:new Map(doc.meshes.map(mesh=>[mesh.name,mesh.primitives[0]]))
+   });
+   root.classList.add(readyClass[style]);
+   schedule();
+  } catch(error) {console.error(error);}
+ }
 
- const program = gl.createProgram();
- for (const [type, source] of [[gl.VERTEX_SHADER, `
+ function makeProgram(vertex, fragment) {
+  const program = gl.createProgram();
+  for (const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+   const shader = gl.createShader(type);
+   gl.shaderSource(shader,source);
+   gl.compileShader(shader);
+   if (!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+   gl.attachShader(program,shader);
+   gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  return program;
+ }
+ const program = makeProgram(`
   attribute vec3 position, normal;
   attribute vec4 color;
   uniform vec4 origin, axisX, axisY, axisZ;
@@ -41,30 +66,36 @@
    gl_Position = origin + axisX * tile.x + axisY * tile.y + axisZ * tile.z;
    vec3 linear = color.rgb * (.73 + .27 * max(dot(normalize(normal), light), 0.));
    shaded = pow(linear, vec3(1. / 2.2)) * brightness;
-  }`], [gl.FRAGMENT_SHADER, `
+  }`, `
   precision mediump float;
   varying vec3 shaded;
   void main() { gl_FragColor = vec4(shaded, 1.); }
- `]]) {
-  const shader = gl.createShader(type);
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
-  gl.attachShader(program, shader);
- }
- gl.linkProgram(program);
- if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+ `);
  gl.useProgram(program);
- gl.uniform3fv(gl.getUniformLocation(program,'dimensions'), [dimensions[0], -dimensions[1], dimensions[2]]);
+ gl.uniform3fv(gl.getUniformLocation(program,'dimensions'), [widthMm,-heightMm,depthMm].map(mm=>mm/1000));
  const [origin, axisX, axisY, axisZ, light, brightness] = ['origin','axisX','axisY','axisZ','light','brightness'].map(name => gl.getUniformLocation(program,name));
  const dimBrightness = Number(getComputedStyle(document.documentElement).getPropertyValue('--tsumogiri-brightness'));
  const attributes = ['position','normal','color'].map(name => gl.getAttribLocation(program,name));
  attributes.forEach(index => gl.enableVertexAttribArray(index));
  gl.enable(gl.DEPTH_TEST);
  gl.depthFunc(gl.LEQUAL);
+ const shadowProgram = makeProgram(`
+  attribute vec3 shadowVertex;
+  varying float opacity;
+  void main(){
+   gl_Position = vec4(shadowVertex.xy, 0., 1.);
+   opacity = shadowVertex.z;
+  }`, `
+  precision mediump float;
+  varying float opacity;
+  void main(){ gl_FragColor = vec4(.02,.075,.066,opacity); }
+ `);
+ const shadowVertex = gl.getAttribLocation(shadowProgram,'shadowVertex');
+ const shadowBuffer = gl.createBuffer();
 
- function bind(slot, index) {
-  const accessor = doc.accessors[index];
+ function bind(slot, index, library) {
+  const {accessors,buffers} = library;
+  const accessor = accessors[index];
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers[accessor.bufferView]);
   gl.vertexAttribPointer(attributes[slot], slot === 2 ? 4 : 3, accessor.componentType, !!accessor.normalized, 0, 0);
  }
@@ -92,12 +123,12 @@
   gl.uniform4fv(axisZ, subtract(projected[4], start));
   gl.uniform3fv(light, direction);
   gl.uniform1f(brightness, item.dimmed ? dimBrightness : 1);
-  const mesh = item.mesh;
-  bind(0, mesh.attributes.POSITION);
-  bind(1, mesh.attributes.NORMAL);
-  bind(2, mesh.attributes.COLOR_0);
-  const indices = doc.accessors[mesh.indices];
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[indices.bufferView]);
+  const {mesh,library} = item;
+  bind(0, mesh.attributes.POSITION,library);
+  bind(1, mesh.attributes.NORMAL,library);
+  bind(2, mesh.attributes.COLOR_0,library);
+  const indices = library.accessors[mesh.indices];
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, library.buffers[indices.bufferView]);
   gl.drawElements(gl.TRIANGLES, indices.count, indices.componentType, 0);
  }
  function tableWeights(points, flat, center) {
@@ -117,6 +148,68 @@
    }
    return 1;
   });
+ }
+ function hull(points) {
+  const sorted = points.sort(([x,y],[otherX,otherY])=>x-otherX||y-otherY);
+  const chain = list => {
+   const edge = [];
+   for (const p of list) {
+    while (edge.length>=2) {
+     const a = edge.at(-2), b = edge.at(-1);
+     if ((b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])>1e-5) break;
+     edge.pop();
+    }
+    edge.push(p);
+   }
+   return edge.slice(0,-1);
+  };
+  return chain(sorted).concat(chain(sorted.reverse()));
+ }
+ function drawShadows(items, center, zoom, distance, plane, width, height) {
+  // Recover the tile corners in desk coordinates, then project them onto the
+  // felt or the centre tray. Soft edges expand outward on that surface.
+  const cos = plane.m22;
+  const tilt = plane.m23;
+  const triangleVertices = [];
+  for (const item of items) {
+   if (item.style!=='blue'||item.upper) continue;
+   const support = item.tray?5:0;
+   const polygon = hull(item.flat.map(([x,y],i)=>{
+    const flatY = (y-center[1])/zoom;
+    const depth = (1-item.weights[i])*distance;
+    const lift = Math.max(0,-tilt*flatY+cos*depth-support);
+    return [(x-center[0])/zoom+.18*lift,cos*flatY+tilt*depth+.22*lift];
+   }));
+   if (polygon.length<3) continue;
+   const middle = [0,1].map(axis=>polygon.reduce((sum,p)=>sum+p[axis],0)/polygon.length);
+   const project = ([x,y],alpha)=>{
+    const w = 1-(tilt*y+cos*support)/distance;
+    return [2*(center[0]+zoom*x/w)/width-1,1-2*(center[1]+zoom*(cos*y-tilt*support)/w)/height,alpha];
+   };
+   const inner = polygon.map(p=>project(p,.23));
+   const outer = polygon.map(p=>{
+    const outward = unit(subtract(p,middle));
+    return project(p.map((value,i)=>value+outward[i]*4.5),0);
+   });
+   for(let i=0;i<polygon.length;i++){
+    const j=(i+1)%polygon.length;
+    if(i>1) triangleVertices.push(...inner[0],...inner[i-1],...inner[i]);
+    triangleVertices.push(...inner[i],...inner[j],...outer[i],...outer[i],...inner[j],...outer[j]);
+   }
+  }
+  if(!triangleVertices.length)return;
+  gl.useProgram(shadowProgram);
+  gl.bindBuffer(gl.ARRAY_BUFFER,shadowBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(triangleVertices),gl.STREAM_DRAW);
+  gl.enableVertexAttribArray(shadowVertex);
+  gl.vertexAttribPointer(shadowVertex,3,gl.FLOAT,false,0,0);
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.TRIANGLES,0,triangleVertices.length/3);
+  gl.disable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(program);
  }
  function drawTable(items, camera, width, height, dpr) {
   if (!items.length) return;
@@ -139,8 +232,13 @@
   const top = Math.min(canvas.height, Math.ceil((height-viewport.top)*dpr));
   gl.enable(gl.SCISSOR_TEST);
   gl.scissor(left, bottom, Math.max(0,right-left), Math.max(0,top-bottom));
+  for(const item of items)item.weights=tableWeights(item.points,item.flat,center);
+  if(tileStyle()==='blue'){
+   const plane=new DOMMatrixReadOnly(getComputedStyle(camera.firstElementChild).transform);
+   drawShadows(items,center,zoom,distance,plane,width,height);
+  }
   for (const item of items) {
-   const weights = tableWeights(item.points, item.flat, center);
+   const {weights} = item;
    const axis = i => {
     const [x,y] = subtract(item.flat[i],item.flat[0]);
     return unit([x/zoom, y/zoom, (weights[0]-weights[i])*distance]);
@@ -178,16 +276,21 @@
   gl.clearColor(0,0,0,0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  const camera = document.querySelector('.camera');
+  const camera = document.querySelector('#room:not([hidden]) .camera,#replay:not([hidden]) .camera');
   const table = [], controls = [];
   for (const tile of document.querySelectorAll('.block[data-model]')) {
-   const mesh = library.get(tile.dataset.model);
    const bounds = tile.getBoundingClientRect();
-   if (!mesh || !bounds.width || bounds.bottom < 0 || bounds.top > height || bounds.right < 0 || bounds.left > width) continue;
+   if (!bounds.width || bounds.bottom < 0 || bounds.top > height || bounds.right < 0 || bounds.left > width) continue;
+   const style = tileStyle(tile);
+   if (!requested.has(style)) loadTiles(style);
+   const library = libraries.get(style);
+   const mesh = library?.meshes.get(tile.dataset.model);
+   if (!mesh) continue;
    const pins = Array.from(tile.querySelectorAll('.pin'));
    if (pins.length !== 8) continue;
    const target = camera?.contains(tile) ? table : controls;
-   target.push({mesh,pins,points:readPins(pins),dimmed:tile.closest('.tsumogiri')!==null});
+   target.push({mesh,library,style,pins,points:readPins(pins),dimmed:tile.closest('.tsumogiri')!==null,
+    upper:Boolean(tile.closest('.dead-top,.added')),tray:Boolean(tile.closest('.dead-stack'))});
   }
   drawTable(table,camera,width,height,dpr);
   for (const item of controls) drawInterfaceTile(item,width,height);
@@ -197,10 +300,10 @@
   queued = true;
   requestAnimationFrame(draw);
  }
- document.documentElement.classList.add('meshes-ready');
- new MutationObserver(schedule).observe(document.body, {childList:true,subtree:true});
+ new MutationObserver(schedule).observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+ document.addEventListener('riichi-tile-style',schedule);
  document.addEventListener('toggle',schedule,true);
  for (const event of ['resize','scroll','pointerover','pointerout']) window.addEventListener(event,schedule,true);
- canvas.addEventListener('webglcontextlost', () => document.documentElement.classList.remove('meshes-ready'));
+ canvas.addEventListener('webglcontextlost', () => root.classList.remove(...Object.values(readyClass)));
  schedule();
 })().catch(console.error);

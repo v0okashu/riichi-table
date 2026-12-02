@@ -1,10 +1,18 @@
 const M = require('./engine');
 const leagueRule = M.rule({'順位点':['50.0','10.0','-10.0','-30.0'],'連風牌は2符':true,'途中流局あり':false,'流し満貫あり':false,'ノーテン宣言あり':true,'最大同時和了数':1,'トビ終了あり':false,'オーラス止めあり':false,'延長戦方式':0,'カンドラ後乗せ':false,'ツモ番なしリーチあり':true,'リーチ後暗槓許可レベル':1,'ダブル役満あり':false,'数え役満あり':false,'切り上げ満貫あり':true});
+// Regular Saikouisen rules (not Classic), including articles 39, 47, 49 and 52.
+const saikouisenRule = M.rule({...leagueRule,
+ '配給原点':30000,'順位点':['30.0','10.0','-10.0','-30.0'],'赤牌':{m:0,p:0,s:0},
+ '役満パオあり':false,'終局時の供託を残す':true
+});
+const matchRules = {mleague:leagueRule,saikouisen:saikouisenRule};
 
 // Use tenths of a league point so three-way tie rounding is deterministic.
-function settle(scores, dealer, sticks) {
+function settle(scores, dealer, sticks, rule=leagueRule) {
  const order=[0,1,2,3].map(i=>(dealer+i)%4).sort((a,b)=>scores[b]-scores[a]);
- const bonuses=[500,100,-100,-300], points=[], adjusted=[...scores];
+ const bonuses=rule['順位点'].map(points=>Math.round(Number(points)*10));
+ const points=[], adjusted=[...scores];
+ if(rule['終局時の供託を残す'])sticks=0;
  for(let start=0;start<4;){
   let end=start+1;
   while(end<4 && scores[order[end]]===scores[order[start]])end++;
@@ -28,6 +36,9 @@ class LeagueGame extends M.Game {
  }
  penalties=[0,0,0,0];
  walls=[];
+ invalidRiichi=new Set();
+ get rule(){return this._rule;}
+ get saikouisen(){return this.rule===saikouisenRule;}
  qipai(shan){
   const savedWall=this.savedWalls?.[this.walls.length];
   if(this.replaying&&!savedWall)throw Error('无法恢复牌山');
@@ -36,6 +47,7 @@ class LeagueGame extends M.Game {
   if(!savedWall)this.saveWall?.(wall);
   this.walls.push(wall);
   this.effects=[];
+  this.invalidRiichi.clear();
   this.roundStart={points:[...this.model.defen],sticks:this.model.lizhibang};
   super.qipai(shan);
  }
@@ -47,6 +59,41 @@ class LeagueGame extends M.Game {
  delay(callback,timeout){
   if(this.restoredDelays)this.restoredDelays.push(callback);
   else super.delay(callback,timeout);
+ }
+ call_players(type,messages,timeout){
+  if(type!=='drawReveal'||!this.saikouisen||this.replaying)
+   return super.call_players(type,messages,timeout);
+  this._status=type;
+  const replies=this._reply=[];
+  const prompt=seat=>{
+   if(this._stop||this._reply!==replies||seat===4)return;
+   const id=this.model.player_id[seat];
+   this._players[id].action(messages[seat],reply=>{
+    this.reply(id,reply);
+    prompt(seat+1);
+   });
+  };
+  setTimeout(()=>prompt(0),0);
+ }
+ revealedAtDraw(seat){
+  if(!this.saikouisen||this._status!=='drawReveal')return;
+  const reply=this.get_reply(seat);
+  const hand=this.model.shoupai[seat];
+  if(reply&&(hand.lizhi||reply.daopai))return hand.toString().split(',')[0];
+ }
+ get_gang_mianzi(seat){
+  const options=super.get_gang_mianzi(seat);
+  const hand=this.model.shoupai[this.model.lunban];
+  if(!this.saikouisen||seat!=null||!hand.lizhi||!options?.length)return options;
+  const before=hand.clone().dapai(hand._zimo);
+  if(M.Util.xiangting(before)!==0)return [];
+  const patterns=(shoupai,kan)=>M.Util.tingpai(shoupai).flatMap(tile=>
+   M.Util.hule_mianzi(shoupai,tile+'_').map(melds=>
+    tile+':'+melds.map(meld=>meld===kan?meld.slice(0,-1):meld).sort().join(',')
+   )
+  ).sort().join('|');
+  const original=patterns(before);
+  return options.filter(kan=>patterns(hand.clone().gang(kan),kan)===original);
  }
  restore(dealer,steps,walls){
   this.savedWalls=walls;
@@ -72,16 +119,27 @@ class LeagueGame extends M.Game {
  }
  reply_zimo(){
   const seat=this.model.lunban,reply=this.get_reply(seat);
+  if(this.saikouisen&&reply.invalidRiichi&&this.get_dapai().includes(reply.dapai)){
+   this.invalidRiichi.add(seat);
+   return this.delay(()=>this.dapai(reply.dapai+'*'));
+  }
   if(!reply.chombo)return super.reply_zimo();
-  this.penalties[this.model.player_id[seat]]+=20;
+  this.penalizeRiichi([seat]);
+ }
+ pingju(name,hands){
+  if(!name&&this.invalidRiichi.size)return this.penalizeRiichi([...this.invalidRiichi]);
+  super.pingju(name,hands);
+ }
+ penalizeRiichi(seats){
+  for(const seat of seats)this.penalties[this.model.player_id[seat]]+=20;
   this.model.defen.splice(0,4,...this.roundStart.points);
   this.model.lizhibang=this.roundStart.sticks;
-  this.chomboSeat=seat;
-  this.pingju('诈立');
+  this.chomboSeats=seats;
+  super.pingju('诈立');
  }
  reply_pingju(){
-  if(this.chomboSeat==null)return super.reply_pingju();
-  this.chomboSeat=null;
+  if(!this.chomboSeats)return super.reply_pingju();
+  this.chomboSeats=null;
   this.delay(()=>this.qipai(),0);
  }
  reply_dapai(){
@@ -90,11 +148,11 @@ class LeagueGame extends M.Game {
   if(this.model.lizhibang>before)this.record('stick',seat);
  }
  jieju(){
-  this.leagueResult=settle(this.model.defen,this.model.qijia,this.model.lizhibang);
+  this.leagueResult=settle(this.model.defen,this.model.qijia,this.model.lizhibang,this.rule);
   this.leagueResult.points=this.leagueResult.points.map((points,id)=>points-this.penalties[id]);
-  super.jieju();
+  super.jieju(this.saikouisen?this.leagueResult.points:undefined);
  }
 }
-module.exports={LeagueGame,settle,leagueRule};
+module.exports={LeagueGame,settle,leagueRule,matchRules};
 
 

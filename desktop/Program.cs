@@ -214,7 +214,7 @@ internal sealed class GameWindow : Form
             await web.AddScriptToExecuteOnDocumentCreatedAsync(
                 "if(window===window.top){const trusted=location.origin===" + json.Serialize(Origin(homeAddress)) +
                 ";const lan=" + (serverAddress == null ? "true" : "false") +
-                ";window.riichiDesktop={remember:trusted,network:trusted&&lan,group:!trusted&&lan};}");
+                ";window.riichiDesktop={remember:trusted,network:trusted&&lan,group:!trusted&&lan,tileStyles:true};}");
             if (IsDisposed) return;
 
             web.NavigationStarting += (sender, navigation) =>
@@ -228,7 +228,8 @@ internal sealed class GameWindow : Form
                 navigation.Handled = true;
                 Uri target;
                 if (navigation.IsUserInitiated && Uri.TryCreate(navigation.Uri, UriKind.Absolute, out target)
-                    && target.Scheme == Uri.UriSchemeHttps && target.Host == "m-league.jp")
+                    && target.Scheme == Uri.UriSchemeHttps
+                    && (target.Host == "m-league.jp" || (target.Host == "saikouisen.com" && target.AbsolutePath == "/about/rules/")))
                 {
                     try { Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true }); }
                     catch (Win32Exception) { }
@@ -316,6 +317,13 @@ internal sealed class GameWindow : Form
                 case "saveLogin":
                     if (trusted) SaveLogin(message.Login);
                     break;
+                case "readTileStyle":
+                    value = ReadTileStyle();
+                    break;
+                case "saveTileStyle":
+                    if (message.Text != "classic" && message.Text != "blue") throw new ArgumentException("牌样式不可用。");
+                    WritePreference(TileStyleFile, Encoding.UTF8.GetBytes(message.Text));
+                    break;
                 case "rememberRoom":
                     if (!trusted && serverAddress == null) SaveRoom(source, message.Text);
                     break;
@@ -331,7 +339,8 @@ internal sealed class GameWindow : Form
                 case "localLeaderboard":
                     if (trusted || serverAddress != null) return;
                     using (var client = NewLanClient())
-                        value = await PostLanApi(client, homeAddress, new { op = "leaderboard" }, await SessionCookie(homeAddress), large: true);
+                        value = await PostLanApi(client, homeAddress, new { op = "leaderboard",
+                            ruleset = message.Text == "saikouisen" ? "saikouisen" : "mleague" }, await SessionCookie(homeAddress), large: true);
                     break;
                 case "host":
                     if (!trusted || serverAddress != null) return;
@@ -382,7 +391,9 @@ internal sealed class GameWindow : Form
                     break;
                 case "goHome":
                     if (trusted || serverAddress != null) return;
-                    destination = homeAddress;
+                    destination = message.Text == "statistics"
+                        ? new UriBuilder(homeAddress) { Query = "view=statistics" }.Uri
+                        : homeAddress;
                     break;
                 case "help":
                     if (trusted && serverAddress == null) NetworkMenu.ShowHelp(this);
@@ -410,6 +421,14 @@ internal sealed class GameWindow : Form
     }
 
     private string RoomFile { get { return Path.Combine(PreferenceDirectory, "last-lan-room.txt"); } }
+    private string TileStyleFile { get { return Path.Combine(PreferenceDirectory, "tile-style.txt"); } }
+
+    private string ReadTileStyle()
+    {
+        if (!File.Exists(TileStyleFile)) return null;
+        string style = File.ReadAllText(TileStyleFile).Trim();
+        return style == "classic" || style == "blue" ? style : null;
+    }
 
     private void LockLocalProfile()
     {
@@ -574,7 +593,9 @@ internal sealed class GameWindow : Form
                 }
                 var updated = await PostLanApi(client, origin, new { op = "lanSync", code, stats = latest == null ? info["stats"] : latest["stats"] }, remote);
                 var saved = await PostLanApi(client, homeAddress, new { op = "peers", source, peers = updated["peers"] }, local, desktopSync: true);
-                return new { profile = saved["profile"], latest, caughtUp };
+                object profiles;
+                saved.TryGetValue("profiles", out profiles);
+                return new { profile = saved["profile"], profiles, latest, caughtUp };
             }
         }
         finally { groupSync.Release(); }

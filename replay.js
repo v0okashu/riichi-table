@@ -1,4 +1,5 @@
 const replayView=el('replay');
+const recentReplayLimit=10;
 let replayDatabase;
 
 function openReplayDatabase(){
@@ -38,11 +39,15 @@ function replayHeading(title, back){
  replayView.innerHTML='<div class="top"><h2>'+title+'</h2><button id="replay-back" class="secondary">'+back+'</button></div><div id="replay-content"></div>';
 }
 
-async function showReplayLibrary(){
+async function showReplayLibrary(ruleset=st?.ruleset??lobbyRuleset){
  el('lobby').hidden=true;
  el('room').hidden=true;
  replayView.hidden=false;
  replayHeading('牌谱','返回');
+ const back=el('replay-back');
+ back.insertAdjacentHTML('beforebegin',rulesetPicker(ruleset));
+ const select=replayView.querySelector('select');
+ select.onchange=()=>showReplayLibrary(select.value);
  el('replay-back').onclick=()=>{
   replayView.hidden=true;
   replayView.replaceChildren();
@@ -53,28 +58,31 @@ async function showReplayLibrary(){
  content.textContent='正在读取牌谱…';
  try{
   const owner=profile?.id;
-  const {matches:serverMatches}=await requestReplayData('history');
+  const {matches:serverMatches}=await requestReplayData('history',{ruleset});
   const localMatches=await accessReplays('readonly',store=>store.getAll()).catch(()=>[]);
+  if(!content.isConnected)return;
   const savedIds=new Set(serverMatches.map(match=>match.id));
-  const legacy=localMatches.filter(match=>(match.owner==null||match.owner===owner)
+  const legacy=localMatches.filter(match=>(match.ruleset??'mleague')===ruleset&&(match.owner==null||match.owner===owner)
    && !savedIds.has(match.owner==null?match.id:match.id.slice(String(owner).length+1)));
   const matches=serverMatches.concat(legacy);
   matches.sort((a,b)=>b.at.localeCompare(a.at));
   if(!matches.length){
-   content.innerHTML='<p>完整打完一个半庄后，牌谱会保存到你的账号。</p>';
+   content.textContent=rulesetName(ruleset)+'暂无完整半庄的牌谱。';
    return;
   }
-  content.innerHTML=matches.map((match,index)=>{
+  const recentCount=Math.min(recentReplayLimit,matches.length);
+  content.innerHTML='<p class="replay-recent-key">最近 '+recentCount+' 场</p>'+matches.map((match,index)=>{
    const date=new Date(match.at).toLocaleString('zh-CN');
    const points=match.final[match.viewer];
-   return '<div class="replay-match"><div><b>'+esc(date)+'</b><p>'+match.names.map(esc).join(' · ')+'</p></div><span>'+(match.roundCount??match.rounds.length)+' 局 · '+(points>0?'+':'')+points+' pt</span><button data-match="'+index+'">回放</button></div>';
+   const recent=index<recentCount?' replay-match-recent':'';
+   return '<div class="replay-match'+recent+'"><div><b>'+esc(date)+' · '+rulesetName(match.ruleset)+'</b><p>'+match.names.map(esc).join(' · ')+'</p></div><span>'+(match.roundCount??match.rounds.length)+' 局 · '+(points>0?'+':'')+points+' pt</span><button data-match="'+index+'">回放</button></div>';
   }).join('');
   content.querySelectorAll('[data-match]').forEach(button=>{
    button.onclick=async()=>{
     const match=matches[Number(button.dataset.match)];
     button.disabled=true;
     try{
-     const replay=match.rounds?match:await requestReplayData('savedReplay',{matchId:match.id});
+     const replay=match.rounds?match:await requestReplayData('savedReplay',{matchId:match.id,ruleset});
      if(button.isConnected)openMatchReplay(replay);
     }catch(error){
      if(button.isConnected)el('error').textContent=error.message;
@@ -83,7 +91,7 @@ async function showReplayLibrary(){
   });
  }catch{
   content.innerHTML='<p role="status">未能读取牌谱，请重试。</p><button id="replay-retry">重试</button>';
-  content.querySelector('#replay-retry').onclick=showReplayLibrary;
+  content.querySelector('#replay-retry').onclick=()=>showReplayLibrary(ruleset);
  }
 }
 
@@ -107,8 +115,8 @@ function wallMarkup(wall){
 }
 
 function openMatchReplay(match){
- replayHeading('半庄回放','返回牌谱');
- el('replay-back').onclick=showReplayLibrary;
+ replayHeading(rulesetName(match.ruleset)+' · 半庄回放','返回牌谱');
+ el('replay-back').onclick=()=>showReplayLibrary(match.ruleset??'mleague');
  el('replay-content').innerHTML=`
   <div class="replay-toolbar">
    <label>局 <select id="replay-round"></select></label>
