@@ -1,12 +1,20 @@
 # 汪汪队 · 立直对局室
 
-四人立直麻将试玩版，支持 M.LEAGUE 和最高位战规则、局域网组网联机、3D 牌桌、电脑补位及完整半庄回放。
+四人立直麻将桌面版，支持 M.LEAGUE 和最高位战规则、局域网组网联机、3D 牌桌、可定制风格的电脑对手及完整半庄回放。
 
 ## 下载试玩
 
 从 [Releases](https://github.com/v0okashu/riichi-table/releases/latest) 下载 Windows x64 的单文件 EXE，双击打开牌桌。注册账号并设置昵称后，创建房间并点击「开始半庄」。空位由电脑补齐。
 
-本地试玩版内置 Node.js，并使用系统的 Microsoft Edge WebView2 Runtime。账号、段位和牌谱保存在当前 Windows 用户的本地应用数据目录 `WangWangRiichi` 中。
+Windows 桌面版内置 Node.js，并使用系统的 Microsoft Edge WebView2 Runtime。账号、段位和牌谱保存在当前 Windows 用户的本地应用数据目录 `WangWangRiichi` 中。
+
+若 EXE 同目录存在 `WangWangRiichi.portable`，桌面版将账号、牌谱、浏览器资料和运行时放在该目录下的 `data`。便携版使用同目录的资料库。
+
+打开「牌谱」，可点每场旁边的「删除」并确认，将该场从个人牌谱移除。普通半庄的比赛结果独立用于段位和战绩。同一场的其他玩家仍可查看自己的牌谱。AI 表演赛在牌谱列表中单独标记，只用于回放。
+
+回放中的 ▶ 按记录的操作间隔播放，每步最多等待 10 秒。旧牌谱缺少时间的步骤按 1 秒播放。每局结束会弹出结算，确认后可继续播放。
+
+房主可在等待开局时点「添加电脑」，为每位电脑设置「门清／副露」和「守备／进攻」。牌谱中的「AI 分析」使用同款模型。在摸牌或吃碰后、切牌前，可查看当前玩家权重最高的三种切牌。权重对全部可切牌归一化，同牌的普通打出和立直打出合并计算。
 
 ## 局域网组网联机
 
@@ -38,7 +46,7 @@ Caddy 会为域名申请并续签 HTTPS 证书。所有玩家使用同一个 HTT
 ./desktop/build.ps1 -Output ./wangwang-online.exe -ServerUrl https://mahjong.example.com
 ```
 
-联机版使用服务器的账号数据。本地试玩版里已有的账号和记录需要单独迁移。
+联机版使用服务器的账号数据。本地版里已有的账号和记录需要单独迁移。
 
 ## 从源码运行
 
@@ -51,4 +59,4 @@ node server.js
 
 账号、段位和牌谱默认写入 `data/`。可用环境变量 `RIICHI_DATA_DIR` 指定存储目录。不同设备连接同一台服务器，并用同一账号登录，就能查看记录。
 
-麻将规则引擎与电脑对手使用 Satoshi Kobayashi 的 [majiang-core](https://github.com/kobalab/majiang-core) 与 [majiang-ai](https://github.com/kobalab/majiang-ai)。
+麻将规则引擎基于 Satoshi Kobayashi 的 [majiang-core](https://github.com/kobalab/majiang-core)。新版电脑使用项目自训双轴模型（`ai/policy.onnx`），通过 ONNX Runtime 在 CPU 上推理。推理故障时以 [majiang-ai](https://github.com/kobalab/majiang-ai) 补位。

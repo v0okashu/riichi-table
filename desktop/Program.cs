@@ -25,10 +25,17 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class Program
 {
     internal const string Title = "汪汪队 · 立直对局室";
-    internal static readonly string DataDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WangWangRiichi");
+    internal static readonly string DataDirectory = ResolveDataDirectory();
     private const string PackageResource = "WangWangRiichi.Game.zip";
     private const string ServerResource = "WangWangRiichi.ServerUrl";
+
+    private static string ResolveDataDirectory()
+    {
+        string executableFolder = AppDomain.CurrentDomain.BaseDirectory;
+        return File.Exists(Path.Combine(executableFolder, "WangWangRiichi.portable"))
+            ? Path.Combine(executableFolder, "data")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WangWangRiichi");
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr LoadLibrary(string path);

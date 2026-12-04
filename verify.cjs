@@ -61,6 +61,7 @@ async function verify() {
    const replay=await send(seats[0],'replay');
    assert.equal(replay.ruleset,ruleset);
    assert(replay.rounds.every(round=>round.wall.length===136));
+   assert(replay.rounds.every(round=>round.frames.every(frame=>Number.isSafeInteger(frame.delayMs)&&frame.delayMs>=0)));
    if(ruleset==='saikouisen'){
     assert(replay.rounds.every(round=>round.wall.every(tile=>!tile.endsWith('0'))));
     const collected=states[0].final.reduce((sum,points)=>sum+Math.round(points*10),0);

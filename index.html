@@ -50,7 +50,7 @@
 <section id="leaderboard" hidden><div class="top"><h2>排行榜</h2><div id="leaderboard-rules"></div><button type="button" class="secondary" id="leaderboard-back">返回大厅</button></div><div class="panel" id="leaderboard-content"></div></section>
 <section id="statistics" hidden></section>
 <section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="room-rules" hidden aria-haspopup="dialog" aria-controls="saikouisen-rules">规则对照</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
-<footer>汪汪队　 /　 四人对战 Demo　　 <a href="https://m-league.jp/about/" target="_blank" rel="noreferrer">M.LEAGUE 官方规则</a><button id="open-support" class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="support-author">支持作者</button><button class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="feedback">提提建议</button></footer>
+<footer>汪汪队　 /　 四人立直麻将　　 <a href="https://m-league.jp/about/" target="_blank" rel="noreferrer">M.LEAGUE 官方规则</a><button id="open-support" class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="support-author">支持作者</button><button class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="feedback">提提建议</button></footer>
 <dialog id="support-author" class="footer-dialog" aria-labelledby="support-title" aria-describedby="support-thanks">
  <div class="footer-dialog-heading"><h2 id="support-title">支持作者</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
  <p id="support-thanks">感谢您对本工具的喜爱与支持！</p>
@@ -102,6 +102,15 @@ el('code').value=invited;
 if(invited&&invited!==auth.code){auth={};sessionStorage.removeItem('table')}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function tiles(s){return [...s.matchAll(/([mpsz])([0-9]+)/g)].flatMap(m=>[...m[2]].map(n=>m[1]+n))}
+const aiStyleAxes={call:['门清／副露','门清优先','均衡','副露优先'],attack:['守备／进攻','守备优先','均衡','进攻优先']};
+function aiStyleFields(style={},disabled=false){
+ return Object.entries(aiStyleAxes).map(([axis,[label,...names]])=>'<label>'+label+' <select data-ai-axis="'+axis+'"'
+  +(disabled?' disabled':'')+'>'+names.map((name,index)=>'<option value="'+(index-1)+'"'
+   +(index-1===(style[axis]??0)?' selected':'')+'>'+name+'</option>').join('')+'</select></label>').join('');
+}
+function selectedAiStyle(container){
+ return Object.fromEntries(Array.from(container.querySelectorAll('[data-ai-axis]'),select=>[select.dataset.aiAxis,Number(select.value)]));
+}
 function face(p){const n=+p[1]||5;return String.fromCodePoint(p[0]==='z'?0x1f000+[0,0,1,2,3,6,5,4][n]:({m:0x1f007,s:0x1f010,p:0x1f019}[p[0]])+n-1)+'︎'}
 function tile(p){return modelTile(p)}
 function riverMarkup(river,replay){
@@ -235,7 +244,7 @@ async function requestRoom(op,extra){
 }
 async function call(op,extra={}){
  if(busy){
-  if(!['leavePractice','dissolve','leaveRoom','returnRoom','start'].includes(op))return;
+  if(!['leavePractice','dissolve','leaveRoom','returnRoom','start','configureBots'].includes(op))return;
   await busy;
   if(!auth.token)return;
  }
@@ -274,14 +283,20 @@ function announce(e,t){
  const word=document.createElement('b');word.textContent=e.kind;b.append(name,word);viewport.append(b);
  setTimeout(()=>b.remove(),1350);
 }
-function winScreen(t,r){
+function settlementActions(next,label='确认结算'){
+ return next>=0?'<button data-i="'+next+'">'+label+'</button>':'<p>等待其他玩家确认</p>';
+}
+function winScreen(t,r,actions=''){
  const groups=r.shoupai.split(','), hand=tiles(groups.shift()),last=hand.pop();
  const scores=t.players.map((p,i)=>'<div class="payout"><span>'+winds[i]+' · '+esc(p.name)+'</span><b>'+(r.fenpei[i]>0?'+':'')+r.fenpei[i]+'</b></div>').join('');
- const next=st.options.indexOf('继续');
- return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>'+esc(t.players[r.l].name)+'　'+(r.baojia==null?'自摸':'荣和')+'</h1><p>'+(r.baojia==null?'自摸和牌':'放铳 · '+esc(t.players[r.baojia].name))+'</p><div class="winhand">'+hand.map(tile).join('')+'<span class="winning">'+tile(last)+'</span>'+groups.filter(Boolean).map(meldGroup).join('')+'</div>'+indicators(t,r)+'<h2>'+r.defen+' 点　<small>'+(r.damanguan?r.damanguan+' 倍役满':(r.fu?r.fu+' 符 ':'')+r.fanshu+' 番')+'</small></h2><div class="yaku">'+r.hupai.map(y=>'<span>'+esc(y.name)+'　'+(typeof y.fanshu==='number'?y.fanshu+'番':'役满')+'</span>').join('')+'</div>'+scores+(next>=0?'<button data-i="'+next+'">确认结算</button>':'<p>等待其他玩家确认</p>')+'</section>';
+ return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>'+esc(t.players[r.l].name)+'　'+(r.baojia==null?'自摸':'荣和')+'</h1><p>'+(r.baojia==null?'自摸和牌':'放铳 · '+esc(t.players[r.baojia].name))+'</p><div class="winhand">'+hand.map(tile).join('')+'<span class="winning">'+tile(last)+'</span>'+groups.filter(Boolean).map(meldGroup).join('')+'</div>'+indicators(t,r)+'<h2>'+r.defen+' 点　<small>'+(r.damanguan?r.damanguan+' 倍役满':(r.fu?r.fu+' 符 ':'')+r.fanshu+' 番')+'</small></h2><div class="yaku">'+r.hupai.map(y=>'<span>'+esc(y.name)+'　'+(typeof y.fanshu==='number'?y.fanshu+'番':'役满')+'</span>').join('')+'</div>'+scores+actions+'</section>';
 }
-function drawScreen(t,r){
- const next=st.options.indexOf('继续');
+function drawScreen(t,r,actions=''){
+ if(r.name==='诈立'||r.chomboSeats?.length){
+  const names=r.chomboSeats?.map(seat=>esc(t.players[seat].name)).join('、');
+  return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>诈立</h1><p>'
+   +(names?names+' 各扣除 20 个半庄总分。':'')+'本局重打，本场数维持原值。</p>'+actions+'</section>';
+ }
  const players=[0,1,2,3].map(i=>{
   const p=t.players[i],revealed=r.shoupai[i],delta=r.fenpei[i];
   const label=winds[i]+'家 · '+esc(p.name)+'　'+(revealed?'听牌':'未听牌');
@@ -290,11 +305,7 @@ function drawScreen(t,r){
   const [closed,...melds]=revealed.split(',');
   return '<div class="payout"><span>'+label+'</span><b>'+points+'</b></div><div class="winhand revealed">'+tiles(closed).map(tile).join('')+melds.filter(Boolean).map(meldGroup).join('')+'</div>';
  }).join('');
- if(r.chomboSeats?.length){
-  const names=r.chomboSeats.map(seat=>esc(t.players[seat].name)).join('、');
-  return '<section class="settlement"><h1>诈立</h1><p>'+names+' 各扣除 20 个半庄总分。本局重打，本场数维持原值。</p>'+(next>=0?'<button data-i="'+next+'">确认</button>':'<p>等待其他玩家确认</p>')+'</section>';
- }
- return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>流局</h1>'+players+(next>=0?'<button data-i="'+next+'">确认结算</button>':'<p>等待其他玩家确认</p>')+'</section>';
+ return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>流局</h1>'+players+actions+'</section>';
 }
 function deadWall(t){
  const columns=Array.from({length:7},(_,i)=>{
@@ -407,6 +418,38 @@ function updateTableArea(container,markup){
  if(previous&&viewport)viewport.scrollTo(left,top);
  if(window.scrollX!==x||window.scrollY!==y)window.scrollTo(x,y);
 }
+function waitingSeats(){
+ const {names,botStyles=[],id,started}=st;
+ const host=id===0&&!started&&Array.isArray(st.botStyles);
+ return Array.from({length:4},(_,i)=>{
+  const botIndex=i-names.length,style=botStyles[botIndex];
+  const label='<strong>'+'一二三四'[i]+'号席　'+(style?'电脑':esc(names[i]||'空席'))+'</strong>';
+  return '<div class="waiting-seat">'+label+(style?'<div class="ai-style-fields" data-bot="'+botIndex+'">'
+   +aiStyleFields(style,!host)+(host?'<button type="button" class="secondary" data-remove-bot="'+botIndex+'">移除</button>':'')+'</div>':'')+'</div>';
+ }).join('')+(host&&names.length+botStyles.length<4?'<button type="button" class="secondary" id="add-bot">添加电脑</button>':'');
+}
+function bindWaitingSeats(dest){
+ const settings=dest.querySelector('.waiting-seats');
+ async function save(styles){
+  settings.disabled=true;
+  try{await call('configureBots',{styles})}finally{
+   settings.disabled=false;
+   settings.querySelectorAll('[data-bot]').forEach(row=>{
+    const style=st?.botStyles?.[Number(row.dataset.bot)];
+    if(style)row.querySelectorAll('[data-ai-axis]').forEach(select=>{select.value=style[select.dataset.aiAxis]});
+   });
+  }
+ }
+ const add=el('add-bot');
+ if(add)add.onclick=()=>save([...st.botStyles,{call:0,attack:0}]);
+ settings.querySelectorAll('[data-remove-bot]').forEach(button=>{
+  button.onclick=()=>save(st.botStyles.filter((_,i)=>i!==Number(button.dataset.removeBot)));
+ });
+ settings.onchange=event=>{
+  const row=event.target.closest('[data-bot]');
+  if(row)save(st.botStyles.map((style,i)=>i===Number(row.dataset.bot)?selectedAiStyle(row):style));
+ };
+}
 function render(){
  if(!st||!el('replay').hidden||!el('leaderboard').hidden||!el('drill').hidden||!el('statistics').hidden)return;
  el('dressing').hidden=true;
@@ -448,8 +491,9 @@ function render(){
  }
  if(!t){
   const heading=st.started?'正在开局…':st.replayId?'等待下一场':'等候入座';
-  const start=st.started?'':st.id===0?'<button id="start">'+(st.replayId?'开始下一场':'开始半庄')+'</button><p>开局时，电脑将补齐空席。</p>':'<p>等待房主开局</p>';
-  dest.innerHTML='<div class="panel"><h2>'+heading+'</h2>'+Array.from({length:4},(_,i)=>'<p>'+('一二三四'[i])+'号席　'+esc(st.names[i]||'空席')+'</p>').join('')+start+'</div>';
+  const start=st.started?'':st.id===0?'<button id="start">'+(st.replayId?'开始下一场':'开始半庄')+'</button><p>开局时，空席将由均衡风格的电脑补齐。</p>':'<p>等待房主开局</p>';
+  dest.innerHTML='<div class="panel"><h2>'+heading+'</h2><fieldset class="waiting-seats" aria-label="房间座位">'+waitingSeats()+'</fieldset>'+start+'</div>';
+  bindWaitingSeats(dest);
   if(el('start'))el('start').onclick=()=>call('start');
   return;
  }
@@ -468,7 +512,8 @@ function render(){
  const controls='<p class="table-instruction">'+instruction+'</p>'
   +'<div class="actions" role="group" aria-label="牌桌操作">'+actions.join('')+'</div>'
   +'<div class="touchhand hand">'+h+'</div>';
- updateTableArea(dest,result?(result.hupai?winScreen(t,result):drawScreen(t,result)):tableMarkup(t,h,{controls}));
+ const resultActions=result?settlementActions(opts.indexOf('继续'),result.name==='诈立'?'确认':'确认结算'):'';
+ updateTableArea(dest,result?(result.hupai?winScreen(t,result,resultActions):drawScreen(t,result,resultActions)):tableMarkup(t,h,{controls}));
  playEffects(t);
  if(!result){
   showScoreDifference(t);

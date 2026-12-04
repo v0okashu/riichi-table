@@ -20,8 +20,10 @@ function buildReplay(record, walls) {
  return record.log.map((events, roundIndex) => {
   const start = events[0].qipai;
   let rinshan = 4;
-  const frames = events.map(entry => {
+  const frames = events.map((entry,index) => {
    const [type, move] = Object.entries(entry)[0];
+   const timing=record.replayDelays?.[roundIndex]?.[index];
+   const delayMs=Number.isSafeInteger(timing)&&timing>=0?timing:undefined;
    if (type === 'gangzimo') { rinshan--; board.zimo(move); }
    else board[type](move);
    if (type === 'hule' || type === 'pingju') {
@@ -33,7 +35,7 @@ function buildReplay(record, walls) {
      if (type === 'hule') board.lizhibang = 0;
     }
    }
-   return {type, seat:move.l, table:frameTable(board, rinshan),
+   return {type, seat:move.l, delayMs, table:frameTable(board, rinshan),
     ...(type === 'hule' || type === 'pingju' ? {result:move} : {})};
   });
   return {wall:walls[roundIndex], frames};

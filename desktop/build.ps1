@@ -45,7 +45,7 @@ try {
         Copy-Item -LiteralPath $NodeLicense -Destination (Join-Path $payload 'Node-LICENSE.txt')
         Copy-Item -LiteralPath $node -Destination (Join-Path $payload 'node.exe')
 
-        $gameFiles = @('engine', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'drills.js', 'drill-bank.json', 'statistics.js',
+        $gameFiles = @('engine', 'ai', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'drills.js', 'drill-bank.json', 'statistics.js',
             'index.html', 'account-ui.js', 'replay.js', 'drill-ui.js', 'statistics-ui.js', 'tiles.js', 'meshes.js', 'table.css',
             'faces.png', 'faces-blue.png', 'author-payment.jpg', 'tiles.glb', 'tiles.glb.gz', 'tiles-blue.glb.gz', 'package.json', 'package-lock.json')
         foreach ($file in $gameFiles) {
@@ -55,6 +55,12 @@ try {
         try {
             npm.cmd ci --omit=dev --no-audit --no-fund
             if ($LASTEXITCODE -ne 0) { throw 'Could not install game dependencies.' }
+            # The desktop server uses only the Node entry points and the CPU WASM backend.
+            $ortDist = Join-Path $payload 'node_modules/onnxruntime-web/dist'
+            $nodeInferenceFiles = @('ort.node.min.js', 'ort.node.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm')
+            Get-ChildItem -LiteralPath $ortDist -File | Where-Object { $_.Name -notin $nodeInferenceFiles } | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName
+            }
         }
         finally { Pop-Location }
     }
@@ -85,7 +91,16 @@ try {
         Set-Content -LiteralPath $addressFile -Value $ServerUrl.AbsoluteUri -Encoding utf8
         $compile += '/resource:' + $addressFile + ',WangWangRiichi.ServerUrl'
     }
+    $gameVersion = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+    $assemblyInfo = Join-Path $work 'AssemblyInfo.cs'
+    @"
+using System.Reflection;
+[assembly: AssemblyFileVersion("$gameVersion")]
+[assembly: AssemblyInformationalVersion("$gameVersion")]
+[assembly: AssemblyProduct("汪汪队 · 立直对局室")]
+"@ | Set-Content -LiteralPath $assemblyInfo -Encoding utf8
     $sources = @('Program.cs', 'NetworkMenu.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $sources += $assemblyInfo
     & $compiler @compile @references @sources
     if ($LASTEXITCODE -ne 0) { throw 'Desktop EXE compilation failed.' }
     Get-Item -LiteralPath $outputPath

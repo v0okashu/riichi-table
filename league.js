@@ -37,6 +37,8 @@ class LeagueGame extends M.Game {
  penalties=[0,0,0,0];
  walls=[];
  invalidRiichi=new Set();
+ lastStepAt=performance.now();
+ replayDelayMs=0;
  get rule(){return this._rule;}
  get saikouisen(){return this.rule===saikouisenRule;}
  qipai(shan){
@@ -51,9 +53,27 @@ class LeagueGame extends M.Game {
   this.roundStart={points:[...this.model.defen],sticks:this.model.lizhibang};
   super.qipai(shan);
  }
+ add_paipu(move){
+  if(move.pingju?.name==='诈立'&&this.chomboSeats)move.pingju.chomboSeats=[...this.chomboSeats];
+  super.add_paipu(move);
+  const timings=this._paipu.replayDelays??=[];
+  const round=this._paipu.log.length-1;
+  (timings[round]??=[]).push(this._sync&&!this.restoredDelays?null:this.replayDelayMs);
+  this.replayDelayMs=0;
+ }
+ addReplayDelay(delayMs){
+  // One logged frame can cover several engine steps, such as the end of a round.
+  if(!Number.isSafeInteger(delayMs)||delayMs<0)this.replayDelayMs=null;
+  else if(this.replayDelayMs!==null)this.replayDelayMs+=delayMs;
+ }
  next(){
-  if(!this._sync&&!this._stop&&this._status!=='jieju'&&this._reply.filter(Boolean).length===4)
-   this.saveStep?.(this._status,this._reply);
+  if(!this._sync&&!this._stop&&this._status!=='jieju'&&this._reply.filter(Boolean).length===4){
+   const now=performance.now();
+   const delayMs=Math.round(now-this.lastStepAt);
+   this.lastStepAt=now;
+   this.saveStep?.(this._status,this._reply,delayMs);
+   this.addReplayDelay(delayMs);
+  }
   super.next();
  }
  delay(callback,timeout){
@@ -102,10 +122,11 @@ class LeagueGame extends M.Game {
   try{
    this.replaying=steps.length>0;
    this.kaiju(dealer);
-   for(const [index,[status,replies]] of steps.entries()){
+   for(const [index,[status,replies,delayMs]] of steps.entries()){
     if(this._status!==status)throw Error(`牌局进度不一致（第 ${index+1} 步，${this._status} / ${status}）`);
     this.replaying=index<steps.length-1;
     this._reply=replies;
+    this.addReplayDelay(delayMs);
     this.next();
     while(this.restoredDelays.length)this.restoredDelays.shift()();
    }
@@ -114,6 +135,7 @@ class LeagueGame extends M.Game {
    this.replaying=false;
    this.savedWalls=null;
    this.restoredDelays=null;
+   this.lastStepAt=performance.now();
   }
   this._timeout_id=setTimeout(()=>this.next(),0);
  }

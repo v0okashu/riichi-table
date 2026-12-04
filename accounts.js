@@ -99,6 +99,16 @@ function openAccounts(file) {
   CREATE TABLE IF NOT EXISTS completed_match_rules (
    match_id TEXT PRIMARY KEY REFERENCES completed_matches(id) ON DELETE CASCADE, ruleset TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS exhibition_replays (
+   account_id INTEGER NOT NULL REFERENCES accounts(id), viewer INTEGER NOT NULL CHECK(viewer BETWEEN 0 AND 3),
+   match_id TEXT NOT NULL REFERENCES completed_matches(id) ON DELETE CASCADE,
+   PRIMARY KEY(account_id,match_id)
+  );
+  CREATE TABLE IF NOT EXISTS removed_replays (
+   account_id INTEGER NOT NULL REFERENCES accounts(id),
+   match_id TEXT NOT NULL REFERENCES completed_matches(id) ON DELETE CASCADE,
+   PRIMARY KEY(account_id,match_id)
+  );
   CREATE TABLE IF NOT EXISTS saikouisen_ranks (
    account_id INTEGER PRIMARY KEY REFERENCES accounts(id), rank INTEGER NOT NULL, stage INTEGER NOT NULL
   );
@@ -173,12 +183,22 @@ function openAccounts(file) {
  const insertArchive = db.prepare(`INSERT INTO completed_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
  const saveMatchRules = db.prepare('INSERT OR IGNORE INTO completed_match_rules VALUES(?,?)');
  const readMatchRules = db.prepare('SELECT ruleset FROM completed_match_rules WHERE match_id=?');
- const archiveList = db.prepare(`SELECT m.id, m.played_at, m.account_ids, m.names, m.final, m.round_count,q.ruleset
-  FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
+ const replayAccess=`(SELECT account_id,match_id,seq,NULL AS viewer,0 AS exhibition FROM ranked_matches
+  UNION ALL SELECT account_id,match_id,0,viewer,1 FROM exhibition_replays)`;
+ const mayReadArchive = `FROM ${replayAccess} r JOIN completed_matches m ON m.id=r.match_id
   LEFT JOIN completed_match_rules q ON q.match_id=m.id
-  WHERE r.account_id=? AND COALESCE(q.ruleset,'mleague')=? ORDER BY m.played_at DESC,r.seq DESC`);
- const archiveById = db.prepare(`SELECT m.*,q.ruleset FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
-  LEFT JOIN completed_match_rules q ON q.match_id=m.id WHERE r.account_id=? AND m.id=?`);
+  WHERE r.account_id=? AND NOT EXISTS(SELECT 1 FROM removed_replays d WHERE d.account_id=r.account_id AND d.match_id=m.id)`;
+ const archiveList = db.prepare(`SELECT m.id,m.played_at,m.account_ids,m.names,m.final,m.round_count,q.ruleset,r.viewer,r.exhibition
+  ${mayReadArchive} AND COALESCE(q.ruleset,'mleague')=? ORDER BY m.played_at DESC,r.seq DESC`);
+ const archiveById = db.prepare(`SELECT m.*,q.ruleset,r.viewer,r.exhibition ${mayReadArchive} AND m.id=?`);
+ const insertExhibition=db.prepare('INSERT INTO exhibition_replays(account_id,match_id,viewer) VALUES(?,?,?) ON CONFLICT DO NOTHING');
+ const removeReplay=db.prepare(`INSERT INTO removed_replays(account_id,match_id)
+  SELECT r.account_id,r.match_id FROM ${replayAccess} r
+  JOIN completed_matches m ON m.id=r.match_id LEFT JOIN completed_match_rules q ON q.match_id=m.id
+  WHERE r.account_id=? AND m.id=? AND COALESCE(q.ruleset,'mleague')=?
+  ON CONFLICT(account_id,match_id) DO UPDATE SET match_id=excluded.match_id RETURNING match_id`);
+ const removedReplays=db.prepare(`SELECT d.match_id FROM removed_replays d LEFT JOIN completed_match_rules q USING(match_id)
+  WHERE d.account_id=? AND COALESCE(q.ruleset,'mleague')=?`);
  const archiveStatistics = db.prepare(`SELECT m.played_at,m.account_ids,m.final,m.replay,r.points,l.seat
   FROM ranked_matches r JOIN completed_matches m ON m.id=r.match_id
   LEFT JOIN lan_ranked_matches l ON l.account_id=r.account_id AND l.match_id=r.match_id
@@ -463,9 +483,10 @@ function openAccounts(file) {
  }
 
  function matchSummary(row,id){
-  const viewer=lanSeat.get(id,row.id)?.seat??JSON.parse(row.account_ids).indexOf(id);
+  const viewer=row.viewer??lanSeat.get(id,row.id)?.seat??JSON.parse(row.account_ids).indexOf(id);
   return {id:row.id,at:row.played_at,viewer,
-   names:JSON.parse(row.names),final:JSON.parse(row.final),roundCount:row.round_count,ruleset:row.ruleset??'mleague'};
+   names:JSON.parse(row.names),final:JSON.parse(row.final),roundCount:row.round_count,ruleset:row.ruleset??'mleague',
+   ...(row.exhibition?{exhibition:true}:{})};
  }
 
  function matches(id,ruleset='mleague'){
@@ -476,6 +497,33 @@ function openAccounts(file) {
   const row=archiveById.get(id,matchId);
   if(!row)return null;
   return {...matchSummary(row,id),...JSON.parse(gunzipSync(row.replay).toString('utf8'))};
+ }
+
+ function saveExhibition(id,archive) {
+  const {record,walls,styles,viewer}=archive;
+  if(!/^[0-9a-f-]{36}$/.test(archive.id??'')||!['mleague','saikouisen'].includes(archive.ruleset)
+     ||!Number.isFinite(Date.parse(archive.at))||!Number.isInteger(viewer)||viewer<0||viewer>3
+     ||!Array.isArray(record?.player)||record.player.length!==4
+     ||!Array.isArray(record.log)||!record.log.length||!Array.isArray(walls)||walls.length!==record.log.length
+     ||!walls.every(wall=>Array.isArray(wall)&&wall.length===136)
+     ||!Array.isArray(archive.final)||archive.final.length!==4||!archive.final.every(Number.isFinite))
+   throw Error('AI 表演赛牌谱不完整');
+  const packed=gzipSync(JSON.stringify({record,walls,styles}));
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const inserted=insertArchive.run(archive.id,archive.at,'[null,null,null,null]',
+    JSON.stringify(record.player),JSON.stringify(archive.final),record.log.length,packed);
+   if(!inserted.changes){
+    const existing=archiveById.get(id,archive.id);
+    if(!existing?.exhibition)throw Error('牌谱编号已存在');
+   }
+   if(archive.ruleset==='saikouisen')saveMatchRules.run(archive.id,archive.ruleset);
+   insertExhibition.run(id,archive.id,viewer);
+   db.exec('COMMIT');
+  }catch(error){
+   db.exec('ROLLBACK');
+   throw error;
+  }
  }
 
  function statistics(id,mode,limit,ruleset='mleague'){
@@ -543,7 +591,10 @@ function openAccounts(file) {
   }
  }
 
- return {authenticate,accountId,logout,profile,profiles,leaderboard,applyMatch,matches,savedMatch,statistics,drillProgress,solveDrill,
+ return {authenticate,accountId,logout,profile,profiles,leaderboard,applyMatch,matches,savedMatch,saveExhibition,
+  deleteReplay:(id,matchId,ruleset)=>Boolean(removeReplay.get(id,matchId,ruleset)),
+  deletedReplayIds:(id,ruleset)=>removedReplays.all(id,ruleset).map(row=>row.match_id),
+  statistics,drillProgress,solveDrill,
   recordDrillMiss:(id,mode,bankIndex,limit)=>addDrillMiss.get(id,mode,bankIndex,limit).misses,
   drillFavorites:id=>readDrillFavorites.all(id),
   isDrillFavorite:(id,mode,bankIndex)=>Boolean(readDrillFavorite.get(id,mode,bankIndex)),

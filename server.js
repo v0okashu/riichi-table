@@ -7,6 +7,7 @@ const M = require('./engine');
 const { LeagueGame, matchRules } = require('./league');
 const { drillRequest } = require('./drills');
 const { buildReplay } = require('./replay-data');
+const { chooseBotReply, replayAdvice, readStyle, neutralStyle, trackPublicSafety } = require('./ai');
 const ComputerPlayer = require('@kobalab/majiang-ai');
 const { openAccounts, sessionLifetime, rankRules, rankRulesByRuleset, verifyLanProof } = require('./accounts');
 const { openRoomStore } = require('./room-store');
@@ -120,7 +121,7 @@ function exchangeLanProof(res,proof,legacyId){
   const {token}=accounts.acceptLanProof(proof,legacyId,id=>{
    if(!room.seats.some(seat=>seat.accountId===id)){
     if(resume)throw Error('原房间没有当前账号的座位。');
-    if(room.seats.length===4||(room.game&&!room.final))throw Error('房间已开局或已满。');
+    if((room.game&&!room.final)||room.seats.length+(room.botStyles?.length??0)>=4)throw Error('房间已开局或已满。');
    }
   });
   return res.end(JSON.stringify({token}));
@@ -244,6 +245,7 @@ function start(r,events){
   r.completed=r.final=r.finalNames=r.ranks=r.result=null;
   for(const seat of seats)seat.pending=null;
  }
+ const firstBot=r.seats.findIndex(seat=>!seat.accountId);
  const bots=r.seats.map(s=>s.token?null:new ComputerPlayer());
  const players=r.seats.map((s,id)=>({action(msg,cb){
   if(r.closed||r.game!==g)return;
@@ -252,6 +254,10 @@ function start(r,events){
    const move=msg[type], digits=move.m?.replace(/[^0-9]/g,'').replace(/0/g,'5');
    const kind=type==='fulou'?(digits.length===4?'杠':digits[0]===digits[1]?'碰':'吃'):type==='gang'?'杠':type==='hule'?(move.baojia==null?'自摸':'荣和'):type;
    g.record(kind,move.l);
+  }
+  if(id===0){
+   if(type==='qipai')g.model.safeAfterReach=undefined;
+   if(type==='dapai')trackPublicSafety(g.model,msg.dapai,g.model.shoupai.map(hand=>hand.lizhi));
   }
   if(type==='qipai')r.result=null;
   if(type==='hule'||type==='pingju')r.result={...msg[type],chomboSeats:g.chomboSeats??undefined};
@@ -270,12 +276,19 @@ function start(r,events){
    return cb(show?{daopai:'-'}:{});
   }
   if(bots[id]){
-   const hasDecision=cb && choices(g,l,type).length>0;
-   const readyAt=Date.now()+(hasDecision?crypto.randomInt(1000,3001):0);
-   return bots[id].action(msg,cb && (reply=>{
-    if(hasDecision)setTimeout(()=>{if(!r.closed)cb(reply||{})},Math.max(0,readyAt-Date.now()));
-    else cb(reply||{});
-   }));
+   const options=cb?choices(g,l,type):[];
+   if(!options.length){bots[id].action(msg);return cb?.({})}
+   const readyAt=Date.now()+crypto.randomInt(1000,3001);
+   const finish=reply=>setTimeout(()=>{if(!r.closed&&r.game===g)cb(reply||{})},Math.max(0,readyAt-Date.now()));
+   if(type==='hule'||type==='pingju'){bots[id].action(msg);return finish({})}
+   const style=r.botStyles?.[id-firstBot]??neutralStyle;
+   return chooseBotReply(g,l,type,msg[type],options,style).then(reply=>{
+    bots[id].action(msg);
+    finish(reply);
+   },error=>{
+    if(!r.reportedAiError){console.error('新版 AI 推理失败，切换到原电脑策略',error.message);r.reportedAiError=true;}
+    if(!r.closed&&r.game===g)bots[id].action(msg,finish);
+   });
   }
   if(!cb)return;
   const input=inputs.get(id);
@@ -291,7 +304,7 @@ function start(r,events){
  g.speed=0;
  if(r.address){
   g.saveWall=wall=>{if(!r.closed)roomStore.append(r.code,'wall',wall);};
-  g.saveStep=(status,replies)=>{if(!r.closed)roomStore.append(r.code,'step',[status,replies]);};
+  g.saveStep=(status,replies,delayMs)=>{if(!r.closed)roomStore.append(r.code,'step',[status,replies,delayMs]);};
  }
  if(restoring)g.restore(r.dealer,steps,walls);
  else g.kaiju(r.dealer);
@@ -318,7 +331,7 @@ function state(r,s){
   const current=accounts.profile(seat.accountId,r.ruleset);
   return {name:current.nickname,rank:current.rank,points:current.topPoints??current.recentPoints};
  }):undefined;
- return {lan,code:r.code,groupCode:r.groupCode,lanRoster,ruleset:r.ruleset,practice:Boolean(r.practice),id,names:final?r.finalNames:r.seats.map(x=>x.name),started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
+ return {lan,code:r.code,groupCode:r.groupCode,lanRoster,ruleset:r.ruleset,practice:Boolean(r.practice),id,names:final?r.finalNames:r.seats.map(x=>x.name),botStyles:r.botStyles??[],started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
  remainingSticks:final&&r.remainingSticks?r.remainingSticks:undefined,
  table:m?.shan && {l,handNumber:g.walls.length,drawReveal:g._status==='drawReveal',effects:g.effects,round:winds[Math.min(1,m.zhuangfeng)]+(m.zhuangfeng>1?4:m.jushu+1)+'局',honba:m.changbang,sticks:m.lizhibang,left:m.shan.paishu,dora:m.shan.baopai,rinshan:m.shan.rinshanRemaining,turn:m.lunban,hand:m.shoupai[l].toString().split(',')[0],
   players:m.player_id.map((i,j)=>({name:r.seats[i].name,count:(m.shoupai[j].toString().split(',')[0].match(/[0-9]/g)||[]).length,score:m.defen[i],river:m.he[j]._pai,melds:m.shoupai[j]._fulou,revealedHand:g.revealedAtDraw(j)}))},
@@ -416,16 +429,33 @@ async function handleRequest(req,res){
  if(['drillProgress','drillQuestion','drillAnswer','drillFavorites','drillFavorite'].includes(b.op))return res.end(JSON.stringify(drillRequest(accounts,accountId,b)));
 
  const ruleset=b.ruleset??'mleague';
- if(['leaderboard','history','statistics','savedReplay','create'].includes(b.op)
+ if(['leaderboard','history','statistics','savedReplay','replayAdvice','deleteReplay','create'].includes(b.op)
   &&(typeof ruleset!=='string'||!Object.hasOwn(matchRules,ruleset)))return apiError(res,400,'请选择有效的对局规则。');
  if(b.op==='leaderboard')return res.end(JSON.stringify({players:accounts.leaderboard(accountId,ruleset)}));
- if(b.op==='history')return res.end(JSON.stringify({matches:accounts.matches(accountId,ruleset)}));
+ if(b.op==='history')return res.end(JSON.stringify({matches:accounts.matches(accountId,ruleset),
+  deletedReplayIds:accounts.deletedReplayIds(accountId,ruleset)}));
  if(b.op==='statistics'){
   if(!['all',50,10].includes(b.range)||!['all','practice','lan'].includes(b.mode))
    return apiError(res,400,'统计范围无效。');
   return res.end(JSON.stringify(accounts.statistics(accountId,b.mode,b.range,ruleset)));
  }
  if(b.op==='savedReplay')return sendSavedReplay(res,accountId,b.matchId,ruleset);
+ if(b.op==='replayAdvice'){
+  if(!Number.isInteger(b.round)||b.round<0||!Number.isInteger(b.step)||b.step<0)
+   return apiError(res,400,'牌谱步骤无效');
+  const style=readStyle(b.style);
+  const match=typeof b.matchId==='string'&&accounts.savedMatch(accountId,b.matchId);
+  if(!match||match.ruleset!==ruleset)return apiError(res,404,'找不到这份牌谱');
+  const advice=await replayAdvice(match.record,matchRules[ruleset],b.round,b.step,style);
+  return res.end(JSON.stringify(advice));
+ }
+ if(b.op==='deleteReplay'){
+  if(typeof b.matchId!=='string'||!b.matchId||b.matchId.length>128)
+   return apiError(res,400,'牌谱编号无效');
+  if(!accounts.deleteReplay(accountId,b.matchId,ruleset))
+   return apiError(res,404,'找不到这份牌谱');
+  return res.end(JSON.stringify({deleted:true}));
+ }
 
  const groupCode=b.op==='join'&&typeof b.code==='string'
   ?b.code.toUpperCase().replace(/[\s-]/g,'').replace(/O/g,'0').replace(/[IL]/g,'1'):'';
@@ -453,7 +483,7 @@ async function handleRequest(req,res){
   s=r.seats.find(seat=>seat.accountId===accountId);
   if(!s){
    if(b.op==='resume')return roomClosed('找不到你的座位，请返回大厅');
-   if((r.game&&!r.final)||r.seats.length===4)throw Error('房间已开局或已满');
+   if((r.game&&!r.final)||r.seats.length+(r.botStyles?.length??0)>=4)throw Error('房间已开局或已满');
    s={name:accounts.profile(accountId).nickname,accountId,token:crypto.randomUUID()};
    const seats=[...r.seats,s];
    if(r.address)roomStore.save({...r,seats});
@@ -487,6 +517,13 @@ async function handleRequest(req,res){
   return res.end(JSON.stringify({closed:true}));
  }
  if(b.op==='returnRoom'&&r.completed?.id===b.matchId)s.returnedFrom=b.matchId;
+ if(b.op==='configureBots'){
+  if(s!==r.seats[0]||(r.game&&!r.final))throw Error('只有房主能在开局前设置电脑');
+  if(!Array.isArray(b.styles)||b.styles.length>4-r.seats.length)throw Error('电脑玩家数量超过空座');
+  const botStyles=b.styles.map(readStyle);
+  if(r.address)roomStore.save({...r,botStyles});
+  r.botStyles=botStyles;
+ }
  if(b.op==='start'){
   if(s!==r.seats[0]||(r.game&&!r.final))throw Error('只有房主能开局');
   start(r);
