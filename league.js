@@ -175,6 +175,35 @@ class LeagueGame extends M.Game {
   super.jieju(this.saikouisen?this.leagueResult.points:undefined);
  }
 }
-module.exports={LeagueGame,settle,leagueRule,matchRules};
+function choices(g,l,type){
+ const own=l===g.model.lunban, list=[];
+ const add=(label,reply)=>list.push({label,reply});
+ if(own && (['zimo','gangzimo'].includes(type)||type==='fulou'&&!g._gang)){
+  if(type!=='fulou'){
+   if(g.allow_hule()) add('自摸',{hule:'-'});
+   for(const m of g.get_gang_mianzi()||[]) add('杠 '+m,{gang:m});
+   if(g.model.shan.paishu && g.allow_lizhi())add('立直',{beginRiichi:true});
+  }
+  for(const p of g.get_dapai()){
+   const locked=g.model.shoupai[l].lizhi;
+   add(locked?'继续摸切':'打 '+p,{dapai:p});
+  }
+ }
+ if(!own && (type==='dapai'||type==='gang'&&!/^.[0-9]{4}$/.test(g._gang))){
+  if(g.allow_hule(l)) add('荣和',{hule:'-'});
+  if(type==='dapai'){
+   for(const [label,fn] of [['吃','get_chi_mianzi'],['碰','get_peng_mianzi'],['杠','get_gang_mianzi']])
+    for(const m of g[fn](l)||[]) add(label+' '+m,{fulou:m});
+  }
+  if(list.length)add('过',{});
+ }
+ if(type==='drawReveal' && M.Game.allow_no_daopai(g.rule,g.model.shoupai[l],g.model.shan.paishu)){
+  add('公开听牌',{daopai:'-'});
+  add('盖牌（按未听牌结算）',{});
+ }
+ if(['hule','pingju'].includes(type))add('继续', {});
+ return list;
+}
+module.exports={LeagueGame,settle,leagueRule,matchRules,choices};
 
 

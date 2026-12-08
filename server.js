@@ -4,13 +4,19 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {networkInterfaces} = require('node:os');
 const M = require('./engine');
-const { LeagueGame, matchRules } = require('./league');
+const { LeagueGame, matchRules, choices } = require('./league');
 const { drillRequest } = require('./drills');
 const { buildReplay } = require('./replay-data');
-const { chooseBotReply, replayAdvice, readStyle, neutralStyle, trackPublicSafety } = require('./ai');
+const { chooseBotReply, readStyle, neutralStyle, trackPublicSafety } = require('./ai');
+const { aiStyleName } = require('./ai/catalog');
+const { replayAdvice, replayOverview } = require('./replay-analysis');
 const ComputerPlayer = require('@kobalab/majiang-ai');
 const { openAccounts, sessionLifetime, rankRules, rankRulesByRuleset, verifyLanProof } = require('./accounts');
 const { openRoomStore } = require('./room-store');
+const japaneseStudy = require('./japanese/catalog.cjs');
+const japaneseCatalog = JSON.stringify(japaneseStudy);
+const japaneseTopics = new Set(japaneseStudy.lessons.map(topic=>topic.id));
+const japaneseEntries = new Map(japaneseStudy.lessons.flatMap(topic=>topic.entries.map(entry=>[entry.id,entry])));
 const dataDir=process.env.RIICHI_DATA_DIR||path.join(__dirname,'data');
 const accounts=openAccounts(path.join(dataDir,'accounts.sqlite'));
 const rooms = new Map();
@@ -193,35 +199,6 @@ async function desktopSync(req,res){
  return apiError(res,400,'组网同步请求无效');
 }
 
-function choices(g,l,type){
- const own=l===g.model.lunban, list=[];
- const add=(label,reply)=>list.push({label,reply});
- if(own && (['zimo','gangzimo'].includes(type)||type==='fulou'&&!g._gang)){
-  if(type!=='fulou'){
-   if(g.allow_hule()) add('自摸',{hule:'-'});
-   for(const m of g.get_gang_mianzi()||[]) add('杠 '+m,{gang:m});
-   if(g.model.shan.paishu && g.allow_lizhi())add('立直',{beginRiichi:true});
-  }
-  for(const p of g.get_dapai()){
-   const locked=g.model.shoupai[l].lizhi;
-   add(locked?'继续摸切':'打 '+p,{dapai:p});
-  }
- }
- if(!own && (type==='dapai'||type==='gang'&&!/^.[0-9]{4}$/.test(g._gang))){
-  if(g.allow_hule(l)) add('荣和',{hule:'-'});
-  if(type==='dapai'){
-   for(const [label,fn] of [['吃','get_chi_mianzi'],['碰','get_peng_mianzi'],['杠','get_gang_mianzi']])
-    for(const m of g[fn](l)||[]) add(label+' '+m,{fulou:m});
-  }
-  if(list.length)add('过',{});
- }
- if(type==='drawReveal' && M.Game.allow_no_daopai(g.rule,g.model.shoupai[l],g.model.shan.paishu)){
-  add('公开听牌',{daopai:'-'});
-  add('盖牌（按未听牌结算）',{});
- }
- if(['hule','pingju'].includes(type))add('继续', {});
- return list;
-}
 function declaration(g){
  return g.get_dapai().map(tile=>{
   const reply=g.allow_lizhi(tile)?{dapai:tile+'*'}:g.saikouisen?{dapai:tile,invalidRiichi:true}:{chombo:true};
@@ -239,7 +216,9 @@ function start(r,events){
  if(!restoring){
   const dealer=crypto.randomInt(4),matchId=crypto.randomUUID();
   const seats=r.seats.slice();
-  while(seats.length<4)seats.push({name:'电脑 '+winds[seats.length]});
+  while(seats.length<4){
+   seats.push({name:aiStyleName(r.botStyles?.[seats.length-r.seats.length])});
+  }
   if(r.address)roomStore.save({...r,dealer,matchId,seats});
   Object.assign(r,{dealer,matchId,seats});
   r.completed=r.final=r.finalNames=r.ranks=r.result=null;
@@ -338,6 +317,7 @@ function state(r,s){
  nonce:g?s.pending?.nonce:undefined,options:g?s.pending?.options.map(o=>o.label)||[]:[]};
 }
 const page=fs.readFileSync(path.join(__dirname,'index.html')); const tilesScript=fs.readFileSync(path.join(__dirname,'tiles.js'));
+const aiModelsScript=fs.readFileSync(path.join(__dirname,'ai','catalog.js'));
 async function handleRequest(req,res){
  try{
  const desktopHome=Boolean(desktopControl)&&req.socket.localAddress==='127.0.0.1';
@@ -363,6 +343,22 @@ async function handleRequest(req,res){
   return model.pipe(require('node:zlib').createGunzip()).pipe(res);
  }
  if(req.method==='GET'&&['/meshes.js','/replay.js','/account-ui.js','/drill-ui.js','/statistics-ui.js'].includes(req.url)){res.setHeader('Content-Type','text/javascript');return res.end(fs.readFileSync(path.join(__dirname,req.url.slice(1))))}
+ if(req.method==='GET'&&req.url==='/japanese/study.js'){
+  res.setHeader('Content-Type','text/javascript;charset=utf-8');
+  return res.end(fs.readFileSync(path.join(__dirname,'japanese','study.js')));
+ }
+ if(req.method==='GET'&&req.url==='/japanese/catalog.json'){
+  res.setHeader('Content-Type','application/json;charset=utf-8');
+  return res.end(japaneseCatalog);
+ }
+ const pronunciation=req.method==='GET'&&req.url.match(/^\/japanese\/audio\/([a-z0-9-]+\.mp3)$/);
+ if(pronunciation){
+  const file=path.join(__dirname,'japanese','audio',pronunciation[1]);
+  const info=fs.statSync(file,{throwIfNoEntry:false});
+  if(!info?.isFile()){res.writeHead(404);return res.end()}
+  res.writeHead(200,{'Content-Type':'audio/mpeg','Content-Length':info.size,'Cache-Control':'public, max-age=3600'});
+  return fs.createReadStream(file).pipe(res);
+ }
  if(req.method==='GET'&&req.url==='/author-payment.jpg'){
   res.setHeader('Content-Type','image/jpeg');
   return res.end(fs.readFileSync(path.join(__dirname,'author-payment.jpg')));
@@ -372,6 +368,7 @@ async function handleRequest(req,res){
   return res.end(fs.readFileSync(path.join(__dirname,req.url.slice(1))));
  }
  if(req.method==='GET'&&req.url==='/tiles.js'){res.setHeader('Content-Type','text/javascript;charset=utf-8');return res.end(tilesScript)}
+ if(req.method==='GET'&&req.url==='/ai-models.js'){res.setHeader('Content-Type','text/javascript;charset=utf-8');return res.end(aiModelsScript)}
  if(req.method==='GET'&&req.url.split('?')[0]==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');return res.end(page)}
  if(req.method==='POST'&&req.url==='/desktop-sync'){
   if(!desktopHome||req.headers.authorization!=='Bearer '+desktopControl){res.writeHead(404);return res.end();}
@@ -427,9 +424,23 @@ async function handleRequest(req,res){
  }
 
  if(['drillProgress','drillQuestion','drillAnswer','drillFavorites','drillFavorite'].includes(b.op))return res.end(JSON.stringify(drillRequest(accounts,accountId,b)));
+ if(b.op==='japaneseProgress')return res.end(JSON.stringify(accounts.japaneseProgress(accountId)));
+ if(b.op==='japaneseQuizScore'){
+  if(!japaneseTopics.has(b.topic)||!Number.isInteger(b.score)||b.score<0||b.score>japaneseStudy.quizSize)
+   return apiError(res,400,'测试成绩无效');
+  accounts.recordJapaneseScore(accountId,b.topic,b.score);
+  return res.end('{}');
+ }
+ if(b.op==='japaneseAnswer'){
+  const entry=japaneseEntries.get(b.entry);
+  const kind=b.kind==='scene'&&entry?.scene?'scene':Number.isInteger(entry?.number)?'number':'listen';
+  if(!entry||kind!==b.kind||typeof b.correct!=='boolean')return apiError(res,400,'答题记录无效');
+  accounts.recordJapaneseAnswer(accountId,b.entry,b.kind,b.correct);
+  return res.end('{}');
+ }
 
  const ruleset=b.ruleset??'mleague';
- if(['leaderboard','history','statistics','savedReplay','replayAdvice','deleteReplay','create'].includes(b.op)
+ if(['leaderboard','history','statistics','savedReplay','replayAdvice','replayOverview','deleteReplay','create'].includes(b.op)
   &&(typeof ruleset!=='string'||!Object.hasOwn(matchRules,ruleset)))return apiError(res,400,'请选择有效的对局规则。');
  if(b.op==='leaderboard')return res.end(JSON.stringify({players:accounts.leaderboard(accountId,ruleset)}));
  if(b.op==='history')return res.end(JSON.stringify({matches:accounts.matches(accountId,ruleset),
@@ -440,14 +451,16 @@ async function handleRequest(req,res){
   return res.end(JSON.stringify(accounts.statistics(accountId,b.mode,b.range,ruleset)));
  }
  if(b.op==='savedReplay')return sendSavedReplay(res,accountId,b.matchId,ruleset);
- if(b.op==='replayAdvice'){
-  if(!Number.isInteger(b.round)||b.round<0||!Number.isInteger(b.step)||b.step<0)
+ if(b.op==='replayAdvice'||b.op==='replayOverview'){
+  if(b.op==='replayAdvice'&&(!Number.isInteger(b.round)||b.round<0||!Number.isInteger(b.step)||b.step<0))
    return apiError(res,400,'牌谱步骤无效');
   const style=readStyle(b.style);
   const match=typeof b.matchId==='string'&&accounts.savedMatch(accountId,b.matchId);
   if(!match||match.ruleset!==ruleset)return apiError(res,404,'找不到这份牌谱');
-  const advice=await replayAdvice(match.record,matchRules[ruleset],b.round,b.step,style);
-  return res.end(JSON.stringify(advice));
+  const result=b.op==='replayAdvice'?await replayAdvice(match,matchRules[ruleset],b.round,b.step,style,b.reveal===true)
+   :await replayOverview(match,matchRules[ruleset],style,()=>res.destroyed);
+  if(!res.destroyed)return res.end(JSON.stringify(result));
+  return;
  }
  if(b.op==='deleteReplay'){
   if(typeof b.matchId!=='string'||!b.matchId||b.matchId.length>128)

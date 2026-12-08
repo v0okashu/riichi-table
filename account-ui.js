@@ -77,6 +77,7 @@ function showAccountGate(){
  el('leaderboard-content').replaceChildren();
  el('drill').hidden=true;
  el('drill').replaceChildren();
+ window.closeJapaneseStudy?.();
  el('statistics').hidden=true;
  el('statistics').replaceChildren();
  el('dressing').hidden=true;

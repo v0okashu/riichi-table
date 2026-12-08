@@ -117,6 +117,10 @@ function openAccounts(file) {
    account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, solved INTEGER NOT NULL,
    PRIMARY KEY(account_id,mode)
   );
+  CREATE TABLE IF NOT EXISTS drill_solved (
+   account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, bank_index INTEGER NOT NULL,
+   PRIMARY KEY(account_id,mode,bank_index)
+  );
   CREATE TABLE IF NOT EXISTS drill_favorites (
    account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, bank_index INTEGER NOT NULL,
    PRIMARY KEY(account_id,mode,bank_index)
@@ -124,6 +128,14 @@ function openAccounts(file) {
   CREATE TABLE IF NOT EXISTS drill_misses (
    account_id INTEGER NOT NULL REFERENCES accounts(id), mode TEXT NOT NULL, bank_index INTEGER NOT NULL, misses INTEGER NOT NULL,
    PRIMARY KEY(account_id,mode,bank_index)
+  );
+  CREATE TABLE IF NOT EXISTS japanese_quiz_scores (
+   account_id INTEGER NOT NULL REFERENCES accounts(id), topic TEXT NOT NULL, best INTEGER NOT NULL,
+   PRIMARY KEY(account_id,topic)
+  );
+  CREATE TABLE IF NOT EXISTS japanese_mistakes (
+   account_id INTEGER NOT NULL REFERENCES accounts(id), entry TEXT NOT NULL, kind TEXT NOT NULL,
+   PRIMARY KEY(account_id,entry)
   );
   CREATE TABLE IF NOT EXISTS lan_player_keys (
    account_id INTEGER PRIMARY KEY REFERENCES accounts(id), public_key TEXT NOT NULL UNIQUE, private_key TEXT NOT NULL
@@ -211,8 +223,15 @@ function openAccounts(file) {
    ON CONFLICT(account_id) DO UPDATE SET rank=excluded.rank,stage=excluded.stage`)
  };
  const readDrills = db.prepare('SELECT mode,solved FROM drill_progress WHERE account_id=?');
- const saveDrill = db.prepare(`INSERT INTO drill_progress VALUES(?,?,?)
-  ON CONFLICT(account_id,mode) DO UPDATE SET solved=MAX(solved,excluded.solved)`);
+ const readSolvedDrills = db.prepare('SELECT mode,bank_index FROM drill_solved WHERE account_id=?');
+ const japaneseScores=db.prepare('SELECT topic,best FROM japanese_quiz_scores WHERE account_id=?');
+ const japaneseMistakes=db.prepare('SELECT entry,kind FROM japanese_mistakes WHERE account_id=?');
+ const saveJapaneseScore=db.prepare(`INSERT INTO japanese_quiz_scores VALUES(?,?,?)
+  ON CONFLICT(account_id,topic) DO UPDATE SET best=max(best,excluded.best)`);
+ const saveJapaneseMistake=db.prepare(`INSERT INTO japanese_mistakes VALUES(?,?,?)
+  ON CONFLICT(account_id,entry) DO UPDATE SET kind=excluded.kind`);
+ const clearJapaneseMistake=db.prepare('DELETE FROM japanese_mistakes WHERE account_id=? AND entry=?');
+ const saveDrill = db.prepare('INSERT INTO drill_solved VALUES(?,?,?) ON CONFLICT DO NOTHING');
  const addDrillMiss = db.prepare(`INSERT INTO drill_misses VALUES(?,?,?,1)
   ON CONFLICT(account_id,mode,bank_index) DO UPDATE SET misses=MIN(misses+1,?) RETURNING misses`);
  const clearDrillMisses = db.prepare('DELETE FROM drill_misses WHERE account_id=? AND mode=? AND bank_index=?');
@@ -577,12 +596,16 @@ function openAccounts(file) {
  }
 
  function drillProgress(id){
-  return Object.fromEntries(readDrills.all(id).map(({mode,solved})=>[mode,solved]));
+  return {
+   // Older versions recorded a prefix because players had to solve questions in order.
+   prefixes:Object.fromEntries(readDrills.all(id).map(({mode,solved})=>[mode,solved])),
+   solved:readSolvedDrills.all(id)
+  };
  }
- function solveDrill(id,mode,solved,bankIndex){
+ function solveDrill(id,mode,bankIndex){
   db.exec('BEGIN IMMEDIATE');
   try{
-   saveDrill.run(id,mode,solved);
+   saveDrill.run(id,mode,bankIndex);
    clearDrillMisses.run(id,mode,bankIndex);
    db.exec('COMMIT');
   }catch(error){
@@ -595,6 +618,10 @@ function openAccounts(file) {
   deleteReplay:(id,matchId,ruleset)=>Boolean(removeReplay.get(id,matchId,ruleset)),
   deletedReplayIds:(id,ruleset)=>removedReplays.all(id,ruleset).map(row=>row.match_id),
   statistics,drillProgress,solveDrill,
+  japaneseProgress:id=>({best:Object.fromEntries(japaneseScores.all(id).map(({topic,best})=>[topic,best])),
+   wrong:Object.fromEntries(japaneseMistakes.all(id).map(({entry,kind})=>[entry,kind]))}),
+  recordJapaneseScore:(id,topic,score)=>saveJapaneseScore.run(id,topic,score),
+  recordJapaneseAnswer:(id,entry,kind,correct)=>correct?clearJapaneseMistake.run(id,entry):saveJapaneseMistake.run(id,entry,kind),
   recordDrillMiss:(id,mode,bankIndex,limit)=>addDrillMiss.get(id,mode,bankIndex,limit).misses,
   drillFavorites:id=>readDrillFavorites.all(id),
   isDrillFavorite:(id,mode,bankIndex)=>Boolean(readDrillFavorite.get(id,mode,bankIndex)),

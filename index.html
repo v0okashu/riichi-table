@@ -35,6 +35,7 @@
    <button type="button" id="create">M.LEAGUE 开房</button>
    <button type="button" id="open-saikouisen" aria-haspopup="dialog" aria-controls="saikouisen-rules">最高位战</button>
    <button type="button" class="secondary" id="open-drill">闯关练习</button>
+   <button type="button" class="secondary" id="open-japanese">麻将日语</button>
   </div>
   <form id="join-form"><label for="code">已有房间号</label><div class="join"><input id="code" maxlength="32" placeholder="输入房间号" required><button class="secondary" id="join" type="submit">加入</button></div></form>
  </div>
@@ -49,12 +50,25 @@
 </section>
 <section id="leaderboard" hidden><div class="top"><h2>排行榜</h2><div id="leaderboard-rules"></div><button type="button" class="secondary" id="leaderboard-back">返回大厅</button></div><div class="panel" id="leaderboard-content"></div></section>
 <section id="statistics" hidden></section>
+<section id="japanese" hidden aria-labelledby="japanese-title">
+ <div class="top japanese-header"><h2 id="japanese-title" tabindex="-1">麻将日语</h2>
+  <button type="button" class="secondary" id="open-kana" aria-haspopup="dialog" aria-controls="japanese-kana" disabled>五十音</button>
+  <button type="button" class="secondary" id="japanese-back">返回大厅</button></div>
+ <p id="japanese-audio-status" role="status"></p>
+ <p id="japanese-save-status" role="status"></p>
+ <div id="japanese-content"></div>
+</section>
 <section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="room-rules" hidden aria-haspopup="dialog" aria-controls="saikouisen-rules">规则对照</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
 <footer>汪汪队　 /　 四人立直麻将　　 <a href="https://m-league.jp/about/" target="_blank" rel="noreferrer">M.LEAGUE 官方规则</a><button id="open-support" class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="support-author">支持作者</button><button class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="feedback">提提建议</button></footer>
 <dialog id="support-author" class="footer-dialog" aria-labelledby="support-title" aria-describedby="support-thanks">
  <div class="footer-dialog-heading"><h2 id="support-title">支持作者</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
  <p id="support-thanks">感谢您对本工具的喜爱与支持！</p>
  <img src="/author-payment.jpg" alt="作者的微信收款码" width="1280" height="1741" loading="lazy">
+</dialog>
+<dialog id="japanese-kana" class="footer-dialog kana-dialog" aria-labelledby="kana-title">
+ <div class="footer-dialog-heading"><h2 id="kana-title">五十音图</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
+ <p>每格依次显示平假名、片假名和罗马音。を（wo）作助词时通常读作 o。</p>
+ <div id="kana-chart"></div>
 </dialog>
 <dialog id="feedback" class="footer-dialog" aria-labelledby="feedback-title">
  <div class="footer-dialog-heading"><h2 id="feedback-title">提提建议</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
@@ -81,7 +95,7 @@
   <button type="button" id="create-saikouisen">创建最高位战房间</button>
  </div>
 </dialog>
-<script src="/tiles.js"></script><script>
+<script src="/tiles.js"></script><script src="/ai-models.js"></script><script>
 const el=id=>document.getElementById(id), winds='东南西北';
 const rulesetName=ruleset=>ruleset==='saikouisen'?'最高位战':'M.LEAGUE';
 document.querySelectorAll('.lobby-footer-action').forEach(button=>{
@@ -104,13 +118,26 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 function tiles(s){return [...s.matchAll(/([mpsz])([0-9]+)/g)].flatMap(m=>[...m[2]].map(n=>m[1]+n))}
 const aiStyleAxes={call:['门清／副露','门清优先','均衡','副露优先'],attack:['守备／进攻','守备优先','均衡','进攻优先']};
 function aiStyleFields(style={},disabled=false){
- return Object.entries(aiStyleAxes).map(([axis,[label,...names]])=>'<label>'+label+' <select data-ai-axis="'+axis+'"'
-  +(disabled?' disabled':'')+'>'+names.map((name,index)=>'<option value="'+(index-1)+'"'
-   +(index-1===(style[axis]??0)?' selected':'')+'>'+name+'</option>').join('')+'</select></label>').join('');
+ const model=Object.hasOwn(personalAiModels,style.model)?style.model:'default';
+ const inactive=disabled?' disabled':'';
+ const models=[['default','通用 AI'],...Object.entries(personalAiModels)];
+ return '<label>AI 模型 <select data-ai-model'+inactive+'>'+models.map(([id,name])=>
+  '<option value="'+id+'"'+(id===model?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select></label>'
+  +'<span class="ai-style-axes"'+(model==='default'?'':' hidden')+'>'
+  +Object.entries(aiStyleAxes).map(([axis,[label,...names]])=>'<label>'+label+' <select data-ai-axis="'+axis+'"'
+   +inactive+'>'+names.map((name,index)=>'<option value="'+(index-1)+'"'
+    +(index-1===(style[axis]??0)?' selected':'')+'>'+name+'</option>').join('')+'</select></label>').join('')+'</span>';
 }
 function selectedAiStyle(container){
- return Object.fromEntries(Array.from(container.querySelectorAll('[data-ai-axis]'),select=>[select.dataset.aiAxis,Number(select.value)]));
+ const model=container.querySelector('[data-ai-model]').value;
+ const style=Object.fromEntries(Array.from(container.querySelectorAll('[data-ai-axis]'),select=>[select.dataset.aiAxis,Number(select.value)]));
+ if(model!=='default')style.model=model;
+ return style;
 }
+function updateAiStyleFields(container){
+ container.querySelector('.ai-style-axes').hidden=container.querySelector('[data-ai-model]').value!=='default';
+}
+const aiStyleKey=style=>style.model??('default:'+style.call+':'+style.attack);
 function face(p){const n=+p[1]||5;return String.fromCodePoint(p[0]==='z'?0x1f000+[0,0,1,2,3,6,5,4][n]:({m:0x1f007,s:0x1f010,p:0x1f019}[p[0]])+n-1)+'︎'}
 function tile(p){return modelTile(p)}
 function riverMarkup(river,replay){
@@ -206,7 +233,7 @@ async function returnToLobby(){
  }
  if(desktop&&!desktop.remember)await desktopRequest('forgetRoom').catch(()=>{});
  el('error').textContent='';
- if(profile&&el('replay').hidden&&el('leaderboard').hidden&&el('statistics').hidden)el('lobby').hidden=false;
+ if(profile&&el('replay').hidden&&el('leaderboard').hidden&&el('statistics').hidden&&el('japanese').hidden)el('lobby').hidden=false;
  if(el('saikouisen-rules').open)el('saikouisen-rules').close();
 }
 async function requestRoom(op,extra){
@@ -357,7 +384,9 @@ function tableMarkup(t,h,{reveal=false,interactive=true,replay=false,controls=''
   return '<section class="station" data-seat="'+offset+'" style="--bearing:'+(-90*offset)+'deg">'+(i===0?'<span class="dealer-marker" role="img" aria-label="东家，庄家">东</span>':'')+rack+'<div class="mgroup">'+p.melds.map(meldGroup).join('')+'</div><div class="pool" style="--river-rows:'+Math.max(1,Math.ceil(p.river.filter(tile=>!/[+=-]$/.test(tile)).length/6))+'">'+riverMarkup(p.river,replay)+'</div></section>';
  }
  const dora='<p class="mobile-dora">表宝指示牌 '+t.dora.map(tileName).join('、')+'</p>';
- return scoreStrip(t,interactive)+'<div class="table-stage"><div class="viewport3d"><div class="camera"><div id="desk" class="table3d">'+[0,1,2,3].map(station).join('')+'<div class="hub"><b>'+t.round+'　'+t.honba+' 本场</b><p>余 '+t.left+' 枚 · <span id="pot">供托 '+t.sticks+(t.sticks?' <i class="stick"></i>':'')+'</span></p>'+deadWall(t)+'</div></div></div>'+prompt+'</div>'
+ const hiddenDeadWall=14-t.dora.length-(t.revealedUraCount??0);
+ const wallCount='<span title="活牌 '+t.left+' 枚，未翻开王牌 '+hiddenDeadWall+' 枚">山存 '+(t.left+hiddenDeadWall)+' 枚</span>';
+ return scoreStrip(t,interactive)+'<div class="table-stage"><div class="viewport3d"><div class="camera"><div id="desk" class="table3d">'+[0,1,2,3].map(station).join('')+'<div class="hub"><b>'+t.round+'　'+t.honba+' 本场</b><p>'+wallCount+' · <span id="pot">供托 '+t.sticks+(t.sticks?' <i class="stick"></i>':'')+'</span></p>'+deadWall(t)+'</div></div></div>'+prompt+'</div>'
   +(controls?'<div class="table-controls">'+controls+dora+'</div>':dora)+'</div>';
 }
 const winDuration=2000;
@@ -423,7 +452,7 @@ function waitingSeats(){
  const host=id===0&&!started&&Array.isArray(st.botStyles);
  return Array.from({length:4},(_,i)=>{
   const botIndex=i-names.length,style=botStyles[botIndex];
-  const label='<strong>'+'一二三四'[i]+'号席　'+(style?'电脑':esc(names[i]||'空席'))+'</strong>';
+  const label='<strong>'+'一二三四'[i]+'号席　'+esc(style?aiStyleName(style):names[i]||'空席')+'</strong>';
   return '<div class="waiting-seat">'+label+(style?'<div class="ai-style-fields" data-bot="'+botIndex+'">'
    +aiStyleFields(style,!host)+(host?'<button type="button" class="secondary" data-remove-bot="'+botIndex+'">移除</button>':'')+'</div>':'')+'</div>';
  }).join('')+(host&&names.length+botStyles.length<4?'<button type="button" class="secondary" id="add-bot">添加电脑</button>':'');
@@ -436,7 +465,10 @@ function bindWaitingSeats(dest){
    settings.disabled=false;
    settings.querySelectorAll('[data-bot]').forEach(row=>{
     const style=st?.botStyles?.[Number(row.dataset.bot)];
-    if(style)row.querySelectorAll('[data-ai-axis]').forEach(select=>{select.value=style[select.dataset.aiAxis]});
+    if(!style)return;
+    row.querySelector('[data-ai-model]').value=style.model??'default';
+    row.querySelectorAll('[data-ai-axis]').forEach(select=>{select.value=style[select.dataset.aiAxis]??0});
+    updateAiStyleFields(row);
    });
   }
  }
@@ -447,11 +479,13 @@ function bindWaitingSeats(dest){
  });
  settings.onchange=event=>{
   const row=event.target.closest('[data-bot]');
-  if(row)save(st.botStyles.map((style,i)=>i===Number(row.dataset.bot)?selectedAiStyle(row):style));
+  if(!row)return;
+  updateAiStyleFields(row);
+  save(st.botStyles.map((style,i)=>i===Number(row.dataset.bot)?selectedAiStyle(row):style));
  };
 }
 function render(){
- if(!st||!el('replay').hidden||!el('leaderboard').hidden||!el('drill').hidden||!el('statistics').hidden)return;
+ if(!st||!el('replay').hidden||!el('leaderboard').hidden||!el('drill').hidden||!el('statistics').hidden||!el('japanese').hidden)return;
  el('dressing').hidden=true;
  el('lobby').hidden=true;el('room').hidden=false;
  el('title').textContent=rulesetName(st.ruleset)+' · '+(st.practice?'本机练习':'房间 '+(st.groupCode||st.code));
@@ -491,7 +525,7 @@ function render(){
  }
  if(!t){
   const heading=st.started?'正在开局…':st.replayId?'等待下一场':'等候入座';
-  const start=st.started?'':st.id===0?'<button id="start">'+(st.replayId?'开始下一场':'开始半庄')+'</button><p>开局时，空席将由均衡风格的电脑补齐。</p>':'<p>等待房主开局</p>';
+  const start=st.started?'':st.id===0?'<button id="start">'+(st.replayId?'开始下一场':'开始半庄')+'</button><p>开局时，空席将由均衡型电脑补齐。</p>':'<p>等待房主开局</p>';
   dest.innerHTML='<div class="panel"><h2>'+heading+'</h2><fieldset class="waiting-seats" aria-label="房间座位">'+waitingSeats()+'</fieldset>'+start+'</div>';
   bindWaitingSeats(dest);
   if(el('start'))el('start').onclick=()=>call('start');
@@ -600,4 +634,4 @@ document.addEventListener('DOMContentLoaded',()=>{
  else restoreAccount();
  setInterval(()=>{if(profile&&auth.token)call('state')},400);
 });
-</script><script src="/account-ui.js"></script><script src="/replay.js"></script><script src="/drill-ui.js"></script><script src="/statistics-ui.js"></script><script src="/meshes.js"></script></html>
+</script><script src="/account-ui.js"></script><script src="/replay.js"></script><script src="/drill-ui.js"></script><script src="/statistics-ui.js"></script><script src="/japanese/study.js"></script><script src="/meshes.js"></script></html>

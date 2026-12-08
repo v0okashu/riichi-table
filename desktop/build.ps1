@@ -45,7 +45,7 @@ try {
         Copy-Item -LiteralPath $NodeLicense -Destination (Join-Path $payload 'Node-LICENSE.txt')
         Copy-Item -LiteralPath $node -Destination (Join-Path $payload 'node.exe')
 
-        $gameFiles = @('engine', 'ai', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'drills.js', 'drill-bank.json', 'statistics.js',
+        $gameFiles = @('engine', 'ai', 'japanese', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'replay-analysis.js', 'drills.js', 'drill-bank.json', 'statistics.js',
             'index.html', 'account-ui.js', 'replay.js', 'drill-ui.js', 'statistics-ui.js', 'tiles.js', 'meshes.js', 'table.css',
             'faces.png', 'faces-blue.png', 'author-payment.jpg', 'tiles.glb', 'tiles.glb.gz', 'tiles-blue.glb.gz', 'package.json', 'package-lock.json')
         foreach ($file in $gameFiles) {

@@ -139,6 +139,19 @@ function wallMarkup(wall){
   + group(wall.slice(14).reverse(),'活牌取牌顺序 · 122 张（前 52 张用于配牌）');
 }
 
+function replayWaitsMarkup(table,reveal){
+ const own=table.players[table.l];
+ const players=reveal?[own,...table.players.filter(player=>player!==own)]:[own];
+ const waiting=players.filter(player=>player.waits?.length);
+ if(!waiting.length)return '';
+ return '<dl class="replay-waits" aria-label="待牌山存，含未翻开王牌">'+waiting.map(player=>
+  '<div><dt>'+(player===own?'自家待牌':esc(player.name)+'待牌')+'<small>山存（含未翻开王牌）</small></dt><dd>'
+   +player.waits.map(({tile:code,left})=>'<span class="replay-wait-tile"'+(left===0?' data-exhausted':'')
+    +' aria-label="'+tileName(code)+'，'+(left==null?'余张未知':'剩余 '+left+' 张')+'">'+tile(code)+'<b>'
+    +(left==null?'—':'×'+left)+'</b></span>').join('')+'</dd></div>'
+ ).join('')+'</dl>';
+}
+
 function openMatchReplay(match,legacy=false){
  replayHeading(rulesetName(match.ruleset)+(match.exhibition?' · AI 表演赛':' · 半庄回放'),'返回牌谱');
  el('replay-back').onclick=()=>showReplayLibrary(match.ruleset??'mleague');
@@ -146,6 +159,7 @@ function openMatchReplay(match,legacy=false){
   <div class="replay-toolbar">
    <label>局 <select id="replay-round"></select></label>
    <label>巡 <select id="replay-turn" title="以自家摸牌或鸣牌为一巡"></select></label>
+   <span id="replay-turn-legend" hidden><span data-ai-miss="1">第 2／3 选</span><span data-ai-miss="2">未进前三</span></span>
    <label><input type="checkbox" id="replay-reveal"> 显示其他家手牌</label>
    <span id="replay-table-size"></span>
   </div>
@@ -164,17 +178,26 @@ function openMatchReplay(match,legacy=false){
    <button type="button" id="replay-show-settlement" class="secondary" hidden>本局结算</button>
   </nav>
   <p id="replay-timing-note" hidden>这份牌谱缺少部分操作时间，缺失的步骤按 1 秒播放。</p>
-  <div id="replay-table"></div>
+  <div class="replay-layout">
+   <div id="replay-table"></div>
+   <aside id="replay-inspector" class="replay-inspector" hidden aria-label="牌谱分析">
+    <section class="panel"><h3>可选操作</h3><div id="replay-options"></div></section>
+    <section class="panel"><h3>AI 匹配度</h3><div id="replay-overview"></div></section>
+   </aside>
+  </div>
   <dialog id="replay-settlement" class="replay-settlement" aria-label="本局结算"></dialog>
   <details class="replay-wall" id="replay-wall"><summary>查看原始牌山（136 张）</summary><div id="replay-wall-content"></div></details>
  `;
  mountTableSize(el('replay-table-size'));
  const roundSelect=el('replay-round'),turnSelect=el('replay-turn'),reveal=el('replay-reveal');
+ const turnLegend=el('replay-turn-legend');
  const wall=el('replay-wall'),wallContent=el('replay-wall-content');
  const play=el('replay-play'),settlement=el('replay-settlement'),showSettlementButton=el('replay-show-settlement');
  const analysis=el('replay-ai-enabled'),analysisStyle=el('replay-ai-style'),analysisStatus=el('replay-ai-status');
- const tableArea=el('replay-table'),adviceCache=new Map();
- let pendingAdvice;
+ const tableArea=el('replay-table'),adviceCache=new Map(),overviewCache=new Map();
+ const inspector=el('replay-inspector'),optionPanel=el('replay-options'),overviewPanel=el('replay-overview');
+ let pendingAdvice,pendingOverview,overviewKey,overview;
+ let displayedOverview,displayedRound;
  const adviceBadges=[];
  const adviceEvents=new AbortController();
  const adviceResize=new ResizeObserver(placeAdviceBadges);
@@ -208,7 +231,13 @@ function openMatchReplay(match,legacy=false){
   playing=false;
   updatePlayButton();
  }
- cancelReplayPlayback=()=>{stopPlayback(true);pendingAdvice?.abort();adviceEvents.abort();adviceResize.disconnect()};
+ cancelReplayPlayback=()=>{
+  stopPlayback(true);
+  pendingAdvice?.abort();
+  pendingOverview?.abort();
+  adviceEvents.abort();
+  adviceResize.disconnect();
+ };
  function placeAdviceBadges(){
   if(!adviceBadges.length)return;
   const bounds=tableArea.getBoundingClientRect();
@@ -225,30 +254,47 @@ function openMatchReplay(match,legacy=false){
    badge.style.top=(y-bounds.top)+'px';
   }
  }
- function markAdvice({seat,choices}){
-  if(!choices.length){analysisStatus.textContent='当前步骤没有切牌选择。';return}
+ function markAdvice({seat,choices,positions}){
+  const labels={pass:'过',chi:'吃',pon:'碰',openKan:'明杠',kan:'杠'};
+  optionPanel.innerHTML=positions.map(position=>{
+   const name=round.frames[step].table.players[position.seat].name;
+   const special=position.options.map((action,index)=>({action,rank:index+1})).filter(({action})=>action.kind!=='discard');
+   if(!special.length)return '';
+   return '<h4>'+esc(name)+'</h4><ul class="replay-option-list">'+special.map(({action,rank})=>{
+    const label=action.kind==='win'?action.value:action.kind==='kan'
+     ?(/^[mpsz]\d{4}$/.test(action.value)?'暗杠':'加杠'):labels[action.kind];
+    const meld=action.kind!=='win'&&action.value?meldGroup(action.value):'';
+    return '<li'+(rank===1?' class="replay-option-best"':'')+'><span>'+label+meld+'</span><b>'+formatWeight(action.weight)+'</b></li>';
+   }).join('')+'</ul>'+(position.wins?'<small>可和牌时，电脑优先和牌。</small>':'');
+  }).join('')||'<p>当前没有和牌、鸣牌或过牌选项。</p>';
+  if(!positions.length){
+   analysisStatus.textContent=reveal.checked?'当前没有可分析的操作。':'当前视角没有可选操作，可查看其他家的手牌。';
+   return;
+  }
+  analysisStatus.textContent='权重按可选操作计算。同牌的立直宣言和普通切牌合并。';
+  if(!choices.length)return;
   const offset=(seat-viewerSeat+4)%4;
   const racks=[tableArea.querySelector('.station[data-seat="'+offset+'"] :is(.hand,.revealed-rack)')];
   if(offset===0)racks.push(tableArea.querySelector('.touchhand'));
   const overlay=tableArea.querySelector('.replay-ai-markers');
-  choices.forEach(({tile,weight},index)=>{
-   const label=(weight*100).toFixed(1)+'%';
+  choices.forEach(({tile,weight,rank},index)=>{
+   const label=formatWeight(weight);
    for(const rack of racks){
     const face=Array.from(rack?.querySelectorAll('[data-model="'+tile+'"]')??[]).at(-1);
     if(!face)continue;
     const badge=document.createElement('span');
     badge.className='ai-tile-badge';
-    badge.dataset.rank=index+1;
+    badge.dataset.rank=rank??index+1;
     badge.dataset.offset=offset;
     badge.textContent=label;
-    face.setAttribute('aria-label',tileName(tile)+'，AI 第 '+(index+1)+' 选，权重 '+label);
+    face.setAttribute('aria-label',tileName(tile)+'，AI 第 '+(rank??index+1)+' 选，权重 '+label);
     overlay.append(badge);
     adviceBadges.push({face,badge,offset});
    }
   });
   placeAdviceBadges();
-  analysisStatus.textContent=round.frames[step].table.players[seat].name+' · 权重按全部可切牌计算，同牌立直与普通切牌合并。';
  }
+ const formatWeight=weight=>(weight*100).toFixed(1)+'%';
  async function updateAdvice(){
   pendingAdvice?.abort();
   pendingAdvice=undefined;
@@ -258,33 +304,115 @@ function openMatchReplay(match,legacy=false){
   }
   adviceBadges.length=0;
   analysisStatus.hidden=!analysis.checked&&!legacy;
+  inspector.hidden=!analysis.checked;
   if(!analysis.checked)return;
   const frame=round.frames[step];
-  if(!['zimo','gangzimo','fulou'].includes(frame.type)){
-   analysisStatus.textContent='移动到摸牌或吃碰后、切牌前的步骤查看推荐。';
-   return;
-  }
-  if(frame.seat!==viewerSeat&&!reveal.checked){
-   analysisStatus.textContent='勾选「显示其他家手牌」可分析当前玩家的切牌。';
+  if(!['zimo','gangzimo','fulou','dapai','gang','kaigang'].includes(frame.type)){
+   analysisStatus.textContent='移动到摸牌、打牌或杠牌的步骤查看推荐。';
+   optionPanel.textContent='当前没有可选操作。';
    return;
   }
   const style=selectedAiStyle(analysisStyle),roundIndex=Number(roundSelect.value);
-  const key=[roundIndex,step,style.call,style.attack].join(':');
+  const key=[roundIndex,step,aiStyleKey(style),reveal.checked].join(':');
   const cached=adviceCache.get(key);
   if(cached){markAdvice(cached);return}
   analysisStatus.textContent='正在分析…';
+  optionPanel.textContent='正在计算推荐度…';
   const controller=pendingAdvice=new AbortController();
   try{
-   const result=await requestReplayData('replayAdvice',{matchId:match.id,ruleset:match.ruleset,round:roundIndex,step,style},controller.signal);
+   const result=await requestReplayData('replayAdvice',{matchId:match.id,ruleset:match.ruleset,round:roundIndex,step,style,reveal:reveal.checked},controller.signal);
    if(controller.signal.aborted||!tableArea.isConnected||replayView.hidden)return;
    adviceCache.set(key,result);
    markAdvice(result);
   }catch(error){
-   if(!controller.signal.aborted&&analysisStatus.isConnected)
+   if(!controller.signal.aborted&&analysisStatus.isConnected){
     analysisStatus.textContent='暂时无法分析此局面。'+(error.message?' '+error.message:'');
+    optionPanel.textContent='当前无法计算推荐度。';
+   }
   }
  }
- analysis.onchange=analysisStyle.onchange=updateAdvice;
+ function styleSelectedTurn(){
+  turnSelect.dataset.aiMiss=turnSelect.selectedOptions[0]?.dataset.aiMiss??'';
+ }
+ function updateTurnMarks(misses=[]){
+  const levels=new Map();
+  for(const {step:decisionStep,level} of misses){
+   const turn=starts.findLastIndex(start=>start<=decisionStep);
+   levels.set(turn,Math.max(level,levels.get(turn)??0));
+  }
+  for(const [index,option] of Array.from(turnSelect.options).entries()){
+   const level=levels.get(index);
+   option.dataset.aiMiss=level??'';
+   option.textContent='第 '+(index+1)+' 巡'+(level===2?' · 未进前三':level===1?' · 第 2／3 选':'');
+  }
+  styleSelectedTurn();
+ }
+ function renderOverview(){
+  if(!overview)return;
+  const index=Number(roundSelect.value);
+  if(overview===displayedOverview&&index===displayedRound)return;
+  displayedOverview=overview;
+  displayedRound=index;
+  const {rounds,half,profile}=overview;
+  const current=rounds[index];
+  updateTurnMarks(current.misses);
+  const rate=(value,total)=>total?formatWeight(value/total)+' · '+value+'/'+total:'—';
+  const stat=(label,value)=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
+  const summaryRow=(label,score)=>'<tr><th scope="row">'+label+'</th>'
+   +(score.unavailable||score.excluded?'<td colspan="3">'+(score.unavailable?'无法还原':'诈立局不计入')+'</td>'
+    :[score.top1,score.top2,score.top3].map(hits=>'<td>'+ (score.total?formatWeight(hits/score.total)+'<br><small>'+hits+'/'+score.total+'</small>':'—')+'</td>').join(''))
+   +'</tr>';
+  const styleNotes=[];
+  if(profile.callChoices>=3)styleNotes.push(profile.calls*2>profile.callChoices?'有可辨认的鸣牌机会时，多数选择鸣牌。':'有可辨认的鸣牌机会时，较常选择过牌。');
+  if(profile.defenseChoices>=3)styleNotes.push(profile.safeCuts*2>=profile.defenseChoices?'面对立直时，较常切对立直者安全的牌。':'面对立直时，有安全牌可打的局面中较常选择其他切牌。');
+  const unavailable=rounds.filter(score=>score.unavailable).length;
+  overviewPanel.innerHTML='<p>'+esc(match.names[match.viewer])+' · AI '+esc(aiStyleName(selectedAiStyle(analysisStyle)))+'</p>'
+   +'<table class="replay-match-rates"><thead><tr><td></td><th scope="col">前一选</th><th scope="col">前二选</th><th scope="col">前三选</th></tr></thead><tbody>'
+   +summaryRow('本局',current)+summaryRow('半庄',half)+'</tbody></table><h3>半庄牌风</h3><dl>'
+   +stat('副露局',rate(profile.openHands,profile.played))+stat('立直局',rate(profile.riichiHands,profile.played))
+   +stat('有机会时鸣牌',rate(profile.calls,profile.callChoices))+stat('有安全牌时选择安全牌',rate(profile.safeCuts,profile.defenseChoices))
+   +'</dl>'+(styleNotes.length?'<p>'+styleNotes.join('')+'</p>':'')
+   +(unavailable?'<p>'+unavailable+' 局无法还原，未计入。</p>':'')
+   +'<details><summary>统计口径</summary><p>统计本人有多个合法动作的选择。同牌立直与切牌合并，诈立、强制摸切以及被他家操作遮盖的回复不计。安全牌须对当时所有立直者都安全，并且该次有其他切牌可选。</p></details>';
+ }
+ async function updateOverview(){
+  turnLegend.hidden=!analysis.checked;
+  if(!analysis.checked){
+   pendingOverview?.abort();
+   overviewKey=undefined;
+   overview=undefined;
+   displayedOverview=undefined;
+   if(turnSelect.dataset.aiMiss||Array.from(turnSelect.options).some(option=>option.dataset.aiMiss))updateTurnMarks();
+   return;
+  }
+  const style=selectedAiStyle(analysisStyle),key=aiStyleKey(style);
+  if(overviewKey===key){renderOverview();return}
+  pendingOverview?.abort();
+  overviewKey=key;
+  displayedOverview=undefined;
+  overview=overviewCache.get(key);
+  if(overview){renderOverview();return}
+  updateTurnMarks();
+  overviewPanel.textContent='正在计算半庄分析…';
+  const controller=pendingOverview=new AbortController();
+  try{
+   const result=await requestReplayData('replayOverview',{matchId:match.id,ruleset:match.ruleset,style},controller.signal);
+   if(controller.signal.aborted||!overviewPanel.isConnected||replayView.hidden)return;
+   overviewCache.set(key,result);
+   overview=result;
+   renderOverview();
+  }catch(error){
+   if(controller.signal.aborted||!overviewPanel.isConnected)return;
+   overviewPanel.innerHTML='<p>'+esc(error.message||'半庄分析读取失败。')+'</p><button type="button" class="secondary">重试</button>';
+   overviewPanel.querySelector('button').onclick=()=>{overviewKey=undefined;updateOverview()};
+  }
+ }
+ analysis.onchange=analysisStyle.onchange=()=>{
+  updateAiStyleFields(analysisStyle);
+  updateAdvice();
+  fitTable();
+  updateOverview();
+ };
  function showSettlement(){
   const {type,table,result}=round.frames[step];
   stopPlayback(true);
@@ -344,9 +472,11 @@ function openMatchReplay(match,legacy=false){
   const frame=round.frames[step],table={...frame.table,l:viewerSeat};
   const hand=tiles(table.players[viewerSeat].hand).map(tile).join('');
   updateTableArea(tableArea,tableMarkup(table,hand,{reveal:reveal.checked,interactive:false,replay:true})
-   +'<div class="touchhand hand">'+hand+'</div><div class="replay-ai-markers" aria-hidden="true"></div>');
+   +'<div class="touchhand hand">'+hand+'</div>'+replayWaitsMarkup(table,reveal.checked)
+   +'<div class="replay-ai-markers" aria-hidden="true"></div>');
   const turn=currentTurn();
   turnSelect.value=turn;
+  styleSelectedTurn();
   const events={qipai:'配牌',zimo:'摸牌',dapai:'打牌',fulou:'鸣牌',gang:'杠',gangzimo:'岭上摸牌',kaigang:'翻指示牌',hule:'和牌',pingju:frame.result?.name==='诈立'?'诈立':'流局'};
   const event=(frame.seat==null?'':winds[frame.seat]+'家 ')+events[frame.type];
   el('replay-progress').textContent=(step+1)+' / '+round.frames.length+' · '+event;
@@ -357,6 +487,7 @@ function openMatchReplay(match,legacy=false){
   showSettlementButton.hidden=!frame.result;
   updatePlayButton();
   updateAdvice();
+  updateOverview();
   if(openSettlement&&frame.result)showSettlement();
  }
  for(const [id,offset,byTurn] of [['step-back',-1,false],['step-next',1,false],['turn-back',-1,true],['turn-next',1,true]]){

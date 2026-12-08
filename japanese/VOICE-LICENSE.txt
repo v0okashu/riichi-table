@@ -1,0 +1,11 @@
+离线日语示范音频 / Bundled Japanese pronunciation audio
+
+Credit: VOICEVOX:四国めたん（ノーマル）
+Synthesized with VOICEVOX Core 0.16.3 and the VOICEVOX 0.16.0 voice model.
+The package contains the rendered clips. The VOICEVOX runtime and voice model are build-time tools.
+
+VOICEVOX ソフトウェア利用規約 / Software terms
+https://voicevox.hiroshiba.jp/term/
+
+四国めたん音源利用規約 / Shikoku Metan voice terms
+https://zunko.jp/con_ongen_kiyaku.html

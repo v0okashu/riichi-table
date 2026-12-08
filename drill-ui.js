@@ -32,7 +32,7 @@ async function showDrills(){
   const status=await requestAccountData('drillProgress');
   if(!panel.isConnected)return;
   drillStatus=status;
-  panel.innerHTML='<div class="drill-overview"><p>每类 40 关，每关 5 题。答对本关 5 题即可解锁下一关，已通关的题可以重做。</p><button type="button" class="secondary" id="drill-favorites">收藏题目</button></div><div class="drill-modes">'
+  panel.innerHTML='<div class="drill-overview"><p>每类 '+status.total/status.levelSize+' 关，每关 '+status.levelSize+' 题，可任选关卡练习。</p><button type="button" class="secondary" id="drill-favorites">收藏题目</button></div><div class="drill-modes">'
    +Object.entries(drillModes).map(([mode,{name,prompt}])=>'<button type="button" class="secondary" data-drill-mode="'+mode+'"><strong>'+name+'</strong><span>'+prompt+'</span><small>'+(status.progress[mode]??0)+' / '+status.total+' 题</small></button>').join('')+'</div>';
   panel.querySelectorAll('[data-drill-mode]').forEach(button=>button.onclick=()=>showDrillLevels(button.dataset.drillMode));
   el('drill-favorites').onclick=showDrillFavorites;
@@ -52,9 +52,9 @@ async function showDrillFavorites(){
   if(!panel.isConnected)return;
   if(!favorites.length){panel.textContent='点击题目右上角的星星，即可在这里重做。';return;}
   favorites.sort((a,b)=>a.mode.localeCompare(b.mode)||a.index-b.index);
-  panel.innerHTML='<div class="drill-modes">'+favorites.map(({mode,index,difficulty},i)=>
+  panel.innerHTML='<div class="drill-modes">'+favorites.map(({mode,index},i)=>
    '<button type="button" class="secondary" data-favorite="'+i+'"><strong>'+drillModes[mode].name+'</strong><small>'
-   +drillPosition(index)+' · 难度 '+difficulty+' / 10</small></button>').join('')+'</div>';
+   +drillPosition(index)+'</small></button>').join('')+'</div>';
   panel.querySelectorAll('[data-favorite]').forEach(button=>button.onclick=()=>{
    const {mode,index}=favorites[Number(button.dataset.favorite)];
    showDrillQuestion(mode,index,true);
@@ -62,31 +62,45 @@ async function showDrillFavorites(){
  }catch(error){if(panel.isConnected)panel.textContent=error.message;}
 }
 
+function firstDrillQuestion(mode,start){
+ const {levelSize,completed}=drillStatus;
+ for(let i=start;i<start+levelSize;i++)if(!completed[mode].includes(i))return i;
+ return start;
+}
+
 function showDrillLevels(mode){
  const panel=drillPage(drillModes[mode].name,'返回题型',showDrills);
- const {levelSize,total,progress}=drillStatus;
+ const {levelSize,total,progress,completed,challengeStart}=drillStatus;
  const solved=progress[mode]??0;
- panel.innerHTML='<p>已完成 '+solved+' / '+total+' 题</p><div class="drill-levels">'+Array.from({length:total/levelSize},(_,level)=>{
-  const first=level*levelSize;
-  const closed=first>solved,done=solved>=first+levelSize;
-  const status=closed?'未解锁':done?'已通关':first===solved?'待开始':(solved-first)+' / '+levelSize+' 题';
-  return '<button type="button" class="secondary" data-level="'+level+'" '+(closed?'disabled':'')+'>第 '+(level+1)+' 关<small>'+status+'</small></button>';
- }).join('')+'</div>';
- panel.querySelectorAll('[data-level]:enabled').forEach(button=>button.onclick=()=>{
+ const levels=(start,end)=>Array.from({length:(end-start)/levelSize},(_,index)=>{
+  const first=start+index*levelSize,level=first/levelSize;
+  const done=completed[mode].filter(index=>index>=first&&index<first+levelSize).length;
+  const status=done===levelSize?'已通关':done?done+' / '+levelSize+' 题':'待开始';
+  return '<button type="button" class="secondary" data-level="'+level+'">第 '+(level+1)+' 关<small>'+status+'</small></button>';
+ }).join('');
+ panel.innerHTML='<p>已完成 '+solved+' / '+total+' 题</p><div class="drill-levels">'+levels(0,challengeStart)+'</div>'
+  +'<section class="drill-challenges" aria-labelledby="drill-challenges-title"><h3 id="drill-challenges-title">高难挑战</h3>'
+  +'<div class="drill-levels">'+levels(challengeStart,total)+'</div></section>';
+ panel.querySelectorAll('[data-level]').forEach(button=>button.onclick=()=>{
   const start=Number(button.dataset.level)*levelSize;
-  showDrillQuestion(mode,solved>=start+levelSize?start:solved);
+  showDrillQuestion(mode,firstDrillQuestion(mode,start));
  });
 }
 
 const drillTiles=tiles=>'<div class="drill-tiles">'+tiles.map(tile).join('')+'</div>';
 const numberBox=(label,name='numbers')=>'<label><input type="text" inputmode="numeric" maxlength="6" name="'+name+'" autocomplete="off" aria-label="'+label+'" required><span>'+label+'</span></label>';
+function drillMeldGroup(meld){
+ // In a five kan the red face must be visible to count every han from the question.
+ const concealedRedFive=/^[mps][05]{4}$/.test(meld)&&meld.includes('0');
+ return meldGroup(concealedRedFive?meld[0]+'5055':meld);
+}
 function scoreLabels(q){
  return ['番','符',...(q.tsumo?q.seat?['闲家各付点','亲家付点']:['三家各付点']:['点'])];
 }
 function questionMarkup(mode,q,canSkip,shanten){
  const info=drillModes[mode];
  const hand='<div class="drill-row"><b>手牌</b>'+drillTiles(q.hand)+'</div>';
- const melds=q.melds?.length?'<div class="drill-row"><b>副露</b><div class="drill-tiles">'+q.melds.map(meldGroup).join('')+'</div></div>':'';
+ const melds=q.melds?.length?'<div class="drill-row"><b>鸣牌与暗杠</b><div class="drill-tiles">'+q.melds.map(drillMeldGroup).join('')+'</div></div>':'';
  const score=mode==='score'?'<p>'+winds[q.round]+'场 · 自风 '+winds[q.seat]+' · '+(q.tsumo?'自摸':'荣和')+' · '+(q.riichi?'已立直':'未立直')+' · 0 本场</p>'
   +'<div class="drill-score-tiles"><div class="drill-row"><b>和牌</b>'+drillTiles([q.win])+'</div><div class="drill-row"><b>表宝指示牌</b>'+drillTiles(q.dora)+'</div>'
   +(q.ura.length?'<div class="drill-row"><b>里宝指示牌</b>'+drillTiles(q.ura)+'</div>':'')+'</div>':'';
@@ -105,7 +119,7 @@ function questionMarkup(mode,q,canSkip,shanten){
 function drillSolution(mode,q,a){
  const entries=items=>items.map(([tile,n])=>tileCode(tile)+' × '+n).join('，');
  if(mode==='score'){
-  const chinese={'ドラ':'表宝牌','裏ドラ':'里宝牌','赤ドラ':'赤宝牌','門前清自摸和':'门前清自摸和','断幺九':'断幺九','七対子':'七对子','対々和':'对对和','一気通貫':'一气通贯','三色同順':'三色同顺','一盃口':'一杯口','二盃口':'二杯口','混全帯幺九':'混全带幺九','純全帯幺九':'纯全带幺九'};
+  const chinese={'ドラ':'表宝牌','裏ドラ':'里宝牌','赤ドラ':'赤宝牌','門前清自摸和':'门前清自摸和','断幺九':'断幺九','七対子':'七对子','対々和':'对对和','一気通貫':'一气通贯','三色同順':'三色同顺','三槓子':'三杠子','一盃口':'一杯口','二盃口':'二杯口','混全帯幺九':'混全带幺九','純全帯幺九':'纯全带幺九'};
   const yaku=a.yaku.map(({name,fanshu})=>(chinese[name]??name.replace('場風','场风').replace('自風','自风').replace('發','发'))+' '+fanshu+' 番').join(' · ');
   return '<p>'+a.numbers.map((value,i)=>value+' '+scoreLabels(q)[i]).join(' · ')+'</p><p>'+esc(yaku)+'</p>';
  }
@@ -118,13 +132,14 @@ function drillSolution(mode,q,a){
 
 async function showDrillQuestion(mode,index,fromFavorites=false){
  const {levelSize,total}=drillStatus;
- const last=index%levelSize===levelSize-1;
+ const start=index-index%levelSize,end=start+levelSize;
+ const last=index+1===end;
  const panel=drillPage(drillModes[mode].name,fromFavorites?'返回收藏':'返回关卡',fromFavorites?showDrillFavorites:()=>showDrillLevels(mode));
  panel.textContent='正在读取题目…';
  try{
-  const {question,difficulty,shanten,favorite,levelComplete}=await requestAccountData('drillQuestion',{mode,index});
+  const {question,shanten,favorite,levelComplete}=await requestAccountData('drillQuestion',{mode,index});
   if(!panel.isConnected)return;
-  panel.innerHTML='<div class="drill-question-head"><p class="drill-position">'+drillPosition(index)+' · 难度 '+difficulty+' / 10</p>'
+  panel.innerHTML='<div class="drill-question-head"><p class="drill-position">'+drillPosition(index)+'</p>'
    +'<button type="button" class="drill-star"></button></div><p class="drill-favorite-message" role="status" hidden></p>'+questionMarkup(mode,question,!fromFavorites&&levelComplete,shanten);
   const star=panel.querySelector('.drill-star'), favoriteMessage=panel.querySelector('.drill-favorite-message');
   function paintStar(saved){
@@ -162,18 +177,25 @@ async function showDrillQuestion(mode,index,fromFavorites=false){
     const result=await requestAccountData('drillAnswer',{mode,index,answer});
     if(!panel.isConnected)return;
     correct=result.correct;
-    const message=correct?(last?'本关完成':'回答正确')
+    const finished=correct&&result.levelComplete&&(!levelComplete||last);
+    const message=correct?(finished?'本关完成':'回答正确')
      :result.solution?'已答错 3 次，查看解析后可重答。':'答案有误，再答错 '+result.remaining+' 次会显示解析。';
     feedback.innerHTML='<strong>'+message+'</strong>'+(result.solution?drillSolution(mode,question,result.solution):'');
     feedback.classList.toggle('is-correct',correct);
     if(!correct)return;
     drillStatus.progress[mode]=result.solved;
+    drillStatus.completed[mode]=result.completed;
     if(skip)skip.hidden=true;
     form.querySelectorAll('input').forEach(input=>input.disabled=true);
     const next=document.createElement('button');
     next.type='button';
-    next.textContent=fromFavorites?'返回收藏':last?(index+1<total?'进入下一关':'返回关卡'):'下一题';
-    next.onclick=fromFavorites?showDrillFavorites:()=>index+1<total?showDrillQuestion(mode,index+1):showDrillLevels(mode);
+    next.textContent=fromFavorites?'返回收藏':finished?(end<total?'进入下一关':'返回关卡'):'下一题';
+    next.onclick=()=>{
+     if(fromFavorites)return showDrillFavorites();
+     if(finished&&end===total)return showDrillLevels(mode);
+     const nextIndex=finished?firstDrillQuestion(mode,end):levelComplete?index+1:firstDrillQuestion(mode,start);
+     showDrillQuestion(mode,nextIndex);
+    };
     feedback.append(next);
     next.focus({preventScroll:true});
    }catch(error){if(panel.isConnected)feedback.textContent=error.message;}

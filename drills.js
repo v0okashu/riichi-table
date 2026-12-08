@@ -1,24 +1,38 @@
 const M = require('./engine');
 const { leagueRule } = require('./league');
+const bank = require('./drill-bank.json');
 
 const modes=['flush','efficiency','score','discard'];
 const levelSize=5;
 const revealAfter=3;
-const levelCount=40;
+const regularLevels=40;
+const challengeLevels=20;
+const challengeStart=regularLevels*levelSize;
 const firstLevel=[1,2,3,3,5];
 const tenthLevel=[3,3,4,5,6];
 const lastLevel=[7,8,8,9,10];
-const drillOrder=Array.from({length:levelCount*levelSize},(_,index)=>{
+const drillOrder=Array.from({length:challengeStart},(_,index)=>{
  const level=Math.floor(index/levelSize),slot=index%levelSize;
  const [start,end,fraction]=level<=9
   ?[firstLevel[slot],tenthLevel[slot],level/9]
-  :[tenthLevel[slot],lastLevel[slot],(level-9)/(levelCount-10)];
+  :[tenthLevel[slot],lastLevel[slot],(level-9)/(regularLevels-10)];
  return {index,weight:start+(end-start)*fraction};
 }).sort((a,b)=>a.weight-b.weight).reduce((order,{index,weight},bankIndex)=>{
  order[index]={bankIndex,difficulty:Math.floor(weight)};
  return order;
 },[]);
-const indexByBank=new Map(drillOrder.map(({bankIndex},index)=>[bankIndex,index]));
+const challengePatterns=[[8,8,9,9,10],[8,9,9,10,10],[8,8,9,10,10]];
+for(let level=0;level<challengeLevels;level++){
+ for(const difficulty of challengePatterns[level%challengePatterns.length])
+  drillOrder.push({difficulty,bankIndex:drillOrder.length});
+}
+const indexByMode=Object.fromEntries(modes.map(mode=>[mode,new Map(
+ drillOrder.flatMap(({bankIndex},index)=>bank[mode][bankIndex]?[[bank[mode][bankIndex].id??bankIndex,index]]:[])
+)]));
+const priorIndexes=Object.fromEntries(modes.map(mode=>[mode,new Map(drillOrder.flatMap(({bankIndex},index)=>{
+ const question=bank[mode][bankIndex];
+ return (question?.previousIds??(question?.previousId==null?[]:[question.previousId])).map(id=>[id,index]);
+}))]));
 const tileTypes=Array.from('mpsz',suit=>Array.from({length:suit==='z'?7:9},(_,i)=>suit+(i+1))).flat();
 const normal=tile=>tile.replace('0','5');
 const handShanten=hand=>M.Util.xiangting(new M.Shoupai(hand));
@@ -94,29 +108,47 @@ function grade(mode,solution,answer){
  return parsed.length===tiles.length&&parsed.every(tile=>tiles.includes(tile));
 }
 
+function completedDrills(accounts,accountId){
+ const {prefixes,solved}=accounts.drillProgress(accountId);
+ const completed=Object.fromEntries(modes.map(mode=>[mode,new Set(
+  Array.from({length:Math.min(prefixes[mode]??0,bank[mode].length)},(_,i)=>i)
+ )]));
+ for(const {mode,bank_index} of solved){
+  const index=indexByMode[mode]?.get(bank_index)??priorIndexes[mode]?.get(bank_index);
+  if(index!=null)completed[mode].add(index);
+ }
+ return completed;
+}
+
+function isLevelComplete(completed,index){
+ const start=index-index%levelSize;
+ for(let i=start;i<start+levelSize;i++)if(!completed.has(i))return false;
+ return true;
+}
+
 function drillRequest(accounts,accountId,{op,mode,index,answer,favorite}){
- const bank=require('./drill-bank.json');
- const progress=accounts.drillProgress(accountId);
- if(op==='drillProgress')return {progress,levelSize,total:bank.flush.length};
+ if(op==='drillProgress'){
+  const completed=completedDrills(accounts,accountId);
+  const progress=Object.fromEntries(modes.map(mode=>[mode,completed[mode].size]));
+  return {progress,levelSize,total:bank.flush.length,challengeStart,
+   completed:Object.fromEntries(modes.map(mode=>[mode,[...completed[mode]]]))};
+ }
  if(op==='drillFavorites'){
   const favorites=accounts.drillFavorites(accountId).flatMap(({mode,bank_index})=>{
    if(!modes.includes(mode))return [];
-   const bankIndex=bank[mode].findIndex((question,index)=>(question.id??index)===bank_index);
-   const index=indexByBank.get(bankIndex);
-   if(index==null||index>(progress[mode]??0))return [];
-   return [{mode,index,difficulty:drillOrder[index].difficulty}];
+   const index=indexByMode[mode].get(bank_index);
+   return index==null?[]:[{mode,index}];
   });
   return {favorites};
  }
- const solved=progress[mode]??0;
- if(!modes.includes(mode)||!Number.isInteger(index)||index<0||index>=bank[mode].length||index>solved)
-  throw Error('这道题尚未解锁。');
- const {bankIndex,difficulty}=drillOrder[index];
- const {id=bankIndex,visible,...question}=bank[mode][bankIndex];
+ if(!modes.includes(mode)||!Number.isInteger(index)||index<0||index>=bank[mode].length)
+  throw Error('找不到这道题。');
+ const {bankIndex}=drillOrder[index];
+ const {id=bankIndex,previousId,previousIds,visible,...question}=bank[mode][bankIndex];
  if(op==='drillQuestion'){
-  const levelComplete=solved>=index-index%levelSize+levelSize;
+  const levelComplete=isLevelComplete(completedDrills(accounts,accountId)[mode],index);
   const shanten=mode==='discard'?handShanten(question.hand):undefined;
-  return {question,difficulty,levelComplete,shanten,favorite:accounts.isDrillFavorite(accountId,mode,id)};
+  return {question,levelComplete,shanten,favorite:accounts.isDrillFavorite(accountId,mode,id)};
  }
  if(op==='drillFavorite'){
   if(typeof favorite!=='boolean')throw Error('收藏状态无效。');
@@ -126,11 +158,13 @@ function drillRequest(accounts,accountId,{op,mode,index,answer,favorite}){
  const solution=analyze(mode,question);
  const correct=grade(mode,solution,answer);
  if(correct){
-  accounts.solveDrill(accountId,mode,index+1,id);
-  return {correct,solution,solved:Math.max(solved,index+1)};
+  accounts.solveDrill(accountId,mode,id);
+  const completed=completedDrills(accounts,accountId)[mode];
+  return {correct,solution,solved:completed.size,completed:[...completed],levelComplete:isLevelComplete(completed,index)};
  }
+ const solved=completedDrills(accounts,accountId)[mode].size;
  const remaining=revealAfter-accounts.recordDrillMiss(accountId,mode,id,revealAfter);
  return remaining?{correct,solved,remaining}:{correct,solved,remaining,solution};
 }
 
-module.exports={drillRequest,analyze,grade,tileCounts,tileTypes,modes,drillOrder,levelSize};
+module.exports={drillRequest,analyze,grade,tileCounts,tileTypes,modes,drillOrder,levelSize,challengeStart};
