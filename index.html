@@ -384,8 +384,7 @@ function tableMarkup(t,h,{reveal=false,interactive=true,replay=false,controls=''
   return '<section class="station" data-seat="'+offset+'" style="--bearing:'+(-90*offset)+'deg">'+(i===0?'<span class="dealer-marker" role="img" aria-label="东家，庄家">东</span>':'')+rack+'<div class="mgroup">'+p.melds.map(meldGroup).join('')+'</div><div class="pool" style="--river-rows:'+Math.max(1,Math.ceil(p.river.filter(tile=>!/[+=-]$/.test(tile)).length/6))+'">'+riverMarkup(p.river,replay)+'</div></section>';
  }
  const dora='<p class="mobile-dora">表宝指示牌 '+t.dora.map(tileName).join('、')+'</p>';
- const hiddenDeadWall=14-t.dora.length-(t.revealedUraCount??0);
- const wallCount='<span title="活牌 '+t.left+' 枚，未翻开王牌 '+hiddenDeadWall+' 枚">山存 '+(t.left+hiddenDeadWall)+' 枚</span>';
+ const wallCount='<span>余 '+t.left+' 张</span>';
  return scoreStrip(t,interactive)+'<div class="table-stage"><div class="viewport3d"><div class="camera"><div id="desk" class="table3d">'+[0,1,2,3].map(station).join('')+'<div class="hub"><b>'+t.round+'　'+t.honba+' 本场</b><p>'+wallCount+' · <span id="pot">供托 '+t.sticks+(t.sticks?' <i class="stick"></i>':'')+'</span></p>'+deadWall(t)+'</div></div></div>'+prompt+'</div>'
   +(controls?'<div class="table-controls">'+controls+dora+'</div>':dora)+'</div>';
 }

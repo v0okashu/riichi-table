@@ -5,7 +5,7 @@ const desktop=window.riichiDesktop;
 const desktopPending=new Map();
 let desktopRequestId=0;
 
-if(desktop)window.chrome.webview.addEventListener('message',event=>{
+if(desktop&&!window.riichiNativeRequest)window.chrome.webview.addEventListener('message',event=>{
  const {id,value,error}=event.data;
  const pending=desktopPending.get(id);
  if(!pending)return;
@@ -15,6 +15,7 @@ if(desktop)window.chrome.webview.addEventListener('message',event=>{
 });
 
 function desktopRequest(action,fields={}){
+ if(window.riichiNativeRequest)return window.riichiNativeRequest(action,fields);
  return new Promise((resolve,reject)=>{
   const id=++desktopRequestId;
   desktopPending.set(id,{resolve,reject});

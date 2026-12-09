@@ -40,8 +40,7 @@ function frameTable(board, rinshan, wall, cache, settled) {
  return {
   round:winds[Math.min(1,board.zhuangfeng)]+(board.zhuangfeng>1?4:board.jushu+1)+'局',
   honba:board.changbang, sticks:board.lizhibang, left:board.shan.paishu,
-  dora:[...board.shan.baopai], revealedUraCount:board.shan.fubaopai?.length??0,
-  rinshan, turn:board.lunban, players
+  dora:[...board.shan.baopai], rinshan, turn:board.lunban, players
  };
 }
 

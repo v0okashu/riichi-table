@@ -4,7 +4,9 @@
 
 ## 下载试玩
 
-从 [Releases](https://github.com/v0okashu/riichi-table/releases/latest) 下载 Windows x64 的单文件 EXE，双击打开牌桌。注册账号并设置昵称后，创建房间并点击「开始半庄」。空位由电脑补齐。
+从 [Releases](https://github.com/v0okashu/riichi-table/releases/latest) 下载对应平台的文件。Windows 双击 EXE，macOS 解压 ZIP 后打开 `WangWangRiichi.app`。注册账号并设置昵称后，创建房间并点击「开始半庄」。空位由电脑补齐。
+
+Mac 在「关于本机」里显示 Apple 芯片的，下载 `macos-arm64-preview.zip`。显示 Intel 处理器的，下载 `macos-x64-preview.zip`。macOS 预览版内置离线 AI，账号、段位和牌谱保存在 `~/Library/Application Support/WangWangRiichi` 中。若 macOS 提示无法验证开发者，核对下载来源后可在「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 的打开说明](https://support.apple.com/zh-cn/102445)
 
 Windows 桌面版内置 Node.js，并使用系统的 Microsoft Edge WebView2 Runtime。账号、段位和牌谱保存在当前 Windows 用户的本地应用数据目录 `WangWangRiichi` 中。
 
@@ -18,7 +20,7 @@ Windows 桌面版内置 Node.js，并使用系统的 Microsoft Edge WebView2 Run
 
 牌谱的「AI 分析」也可选择通用或个人模型，给出切牌、和牌、吃碰杠及过牌的推荐度。右侧显示本人本局和半庄的前一、前二、前三选匹配度，以及半庄牌风。推荐度与匹配度合并同牌的普通切牌与立直切牌。匹配度只统计牌谱能确认的多选操作。
 
-听牌时，手牌下方显示各待牌的实际山存。待牌和桌面的山存都只统计仍盖着的牌，包含活牌及未翻开的王牌。悬停桌面山存可查看两者的数量。开启 AI 分析后，巡目菜单将该巡第 2／3 选标黄，前三之外标红。同巡以最偏离 AI 的一次操作为准。
+桌面中央的「余 X 张」显示还可以摸取的活牌数量。牌谱中，听牌时手牌下方显示每种待牌的山存，包含活牌和未翻开的王牌。开启 AI 分析后，巡目菜单将该巡第 2／3 选标黄，前三之外标红。同巡以最偏离 AI 的一次操作为准。
 
 大厅的「麻将日语」包含数字与报点、牌名、发声、礼仪等专题。每条可离线播放日语示范，支持慢速。专题测试使用听音点选、数字输入和牌桌情景题，学习和测试页都可打开平假名、片假名与罗马音对照表。测试成绩和错题保存在当前软件的账号数据中。
 

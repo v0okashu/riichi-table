@@ -1,0 +1,44 @@
+name: Build macOS release assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-release-v1.1.0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.18.0'
+      - name: Build and check the Mac app
+        run: |
+          test "$(node -p process.arch)" = "$ARCH"
+          bash macos/build.sh
+          mkdir "$RUNNER_TEMP/check-app"
+          ditto -x -k "dist/wangwang-riichi-macos-${ARCH}-preview.zip" "$RUNNER_TEMP/check-app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/check-app/WangWangRiichi.app"
+          node macos/verify.cjs "$RUNNER_TEMP/check-app/WangWangRiichi.app"
+      - name: Attach preview to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload v1.1.0 "dist/wangwang-riichi-macos-${ARCH}-preview.zip" --repo "$GITHUB_REPOSITORY"
