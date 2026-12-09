@@ -109,13 +109,20 @@ async function main(){
   })()`);
   assert.deepEqual(result,{practice:true,styles:['ooi','hori','sasaki'],mesh:true,audio:true});
   await evaluate(`call('start')`);
-  await until(()=>evaluate(`(async()=>{
-   const discard=st?.options?.findIndex(option=>/^打/.test(option));
-   if(busy||!st?.nonce||!(discard>=0))return false;
-   const nonce=st.nonce;
-   await call('act',{nonce,i:discard});
-   return st?.nonce!==nonce;
-  })()`),'first live discard');
+  try{
+   await until(()=>evaluate(`(async()=>{
+    if(busy||!st?.nonce)return false;
+    const nonce=st.nonce;
+    const discard=st.options.findIndex(option=>/^打/.test(option));
+    const choice=discard>=0?discard:st.options.findIndex(option=>option==='过'||option==='继续');
+    if(choice<0)return false;
+    await call('act',{nonce,i:choice});
+    return discard>=0&&st?.nonce!==nonce;
+   })()`),'first live discard',45000);
+  }catch(error){
+   console.error(await evaluate(`({started:st?.started,turn:st?.table?.turn,options:st?.options,error:document.getElementById('error').textContent})`));
+   throw error;
+  }
   await until(()=>evaluate(`Boolean(st?.table?.players.some((player,seat)=>seat!==st.table.l&&player.river.length>0))`),'AI discard');
   first.checkAi();
   await evaluate(`call('leavePractice')`);
