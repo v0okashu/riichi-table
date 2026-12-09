@@ -93,20 +93,29 @@ async function main(){
  const first=await open();
  try{
   const {evaluate}=first;
-  const result=await evaluate(`(async()=>{
+  await evaluate(`(async()=>{
    const data=await requestAccountData('register',${JSON.stringify(credentials)});
    acceptProfile(data.profile,data);
    await desktopRequest('saveLogin',{Login:{Username:'mac_test'}});
    await desktopRequest('saveTileStyle',{Text:'blue'});
+  })()`);
+  await until(()=>evaluate(`Boolean(profile&&!busy&&!document.getElementById('lobby').hidden)`),'initialized lobby');
+  const result=await evaluate(`(async()=>{
    await call('create',{ruleset:'mleague',practice:true});
+   if(!st)throw Error(document.getElementById('error').textContent||'Practice room did not open');
    await call('configureBots',{styles:[{model:'ooi'},{model:'hori'},{model:'sasaki'}]});
    return {practice:st.practice,styles:st.botStyles.map(style=>style.model),
     mesh:(await fetch('/tiles-blue.glb')).ok,audio:(await fetch('/japanese/audio/abortive-draw.mp3')).ok};
   })()`);
   assert.deepEqual(result,{practice:true,styles:['ooi','hori','sasaki'],mesh:true,audio:true});
   await evaluate(`call('start')`);
-  await until(()=>evaluate(`Boolean(st?.table&&st?.nonce&&st.options.some(option=>/^打/.test(option)))`),'first live discard');
-  await evaluate(`call('act',{nonce:st.nonce,i:st.options.findIndex(option=>/^打/.test(option))})`);
+  await until(()=>evaluate(`(async()=>{
+   const discard=st?.options?.findIndex(option=>/^打/.test(option));
+   if(busy||!st?.nonce||!(discard>=0))return false;
+   const nonce=st.nonce;
+   await call('act',{nonce,i:discard});
+   return st?.nonce!==nonce;
+  })()`),'first live discard');
   await until(()=>evaluate(`Boolean(st?.table?.players.some((player,seat)=>seat!==st.table.l&&player.river.length>0))`),'AI discard');
   first.checkAi();
   await evaluate(`call('leavePractice')`);

@@ -40,5 +40,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null
-          gh release upload v1.1.0 "dist/wangwang-riichi-macos-${ARCH}-preview.zip" --repo "$GITHUB_REPOSITORY"
+          asset="wangwang-riichi-macos-${ARCH}-preview.zip"
+          uploaded="$(gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -Fxq "$asset" <<< "$uploaded"; then
+            echo "The release already has $asset."
+          else
+            gh release upload v1.1.0 "dist/$asset" --repo "$GITHUB_REPOSITORY"
+          fi
