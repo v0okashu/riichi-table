@@ -24,6 +24,28 @@ const lanChallenges=new Map();
 const desktopLan=process.argv.includes('--desktop-lan');
 const desktopMode=desktopLan||process.argv.includes('--desktop');
 const roomStore=desktopMode?openRoomStore(path.join(dataDir,'rooms.sqlite')):null;
+let noticeRequest,noticeCheckedAt=0;
+async function latestNotice(){
+ const response=await fetch('https://api.github.com/repos/v0okashu/riichi-table/releases/latest',{
+  headers:{Accept:'application/vnd.github+json','User-Agent':'WangWangRiichi'},
+  signal:AbortSignal.timeout(6000),redirect:'error'
+ });
+ if(!response.ok)return null;
+ const release=await response.json();
+ if(release.draft||release.prerelease||typeof release.body!=='string')return null;
+ const message=release.body.match(/【公告】([\s\S]*?)【\/公告】/)?.[1].trim();
+ if(!message)return null;
+ const tag=String(release.tag_name).slice(0,60);
+ const id=crypto.createHash('sha256').update(tag+'\n'+message).digest('hex');
+ return {id,tag,message:message.slice(0,4000)};
+}
+function releaseNotice(){
+ if(!noticeRequest||Date.now()-noticeCheckedAt>=30*60*1000){
+  noticeCheckedAt=Date.now();
+  noticeRequest=latestNotice().catch(()=>null);
+ }
+ return noticeRequest;
+}
 const listenHost=process.env.RIICHI_HOST||'0.0.0.0';
 const localInvites=!desktopMode&&listenHost==='0.0.0.0'&&process.env.NODE_ENV!=='production';
 const roomAlphabet='0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -143,6 +165,7 @@ function applyRankResults(room) {
  });
  const seats=room.seats.filter(seat=>seat.accountId);
  if(room.address)roomStore.finish({...room,seats});
+ if(room.practice)roomStore.clearPractice(seats[0].accountId,room.completed.id);
  room.finalNames=room.seats.map(seat=>seat.name);
  room.seats=seats;
  room.matchId=null;
@@ -281,6 +304,12 @@ function start(r,events){
  const g=r.game=new LeagueGame(players,()=>{},matchRules[r.ruleset],r.ruleset==='saikouisen'?'汪汪队 · 最高位战':'汪汪队');
  g.model.player=r.seats.map(s=>s.name);
  g.speed=0;
+ if(r.practice){
+  r.practiceDirty=false;
+  r.events=events??[];
+  g.saveWall=wall=>r.events.push(['wall',wall]);
+  g.saveStep=(status,replies,delayMs)=>r.events.push(['step',[status,structuredClone(replies),delayMs]]);
+ }
  if(r.address){
   g.saveWall=wall=>{if(!r.closed)roomStore.append(r.code,'wall',wall);};
   g.saveStep=(status,replies,delayMs)=>{if(!r.closed)roomStore.append(r.code,'step',[status,replies,delayMs]);};
@@ -310,7 +339,7 @@ function state(r,s){
   const current=accounts.profile(seat.accountId,r.ruleset);
   return {name:current.nickname,rank:current.rank,points:current.topPoints??current.recentPoints};
  }):undefined;
- return {lan,code:r.code,groupCode:r.groupCode,lanRoster,ruleset:r.ruleset,practice:Boolean(r.practice),id,names:final?r.finalNames:r.seats.map(x=>x.name),botStyles:r.botStyles??[],started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
+ return {lan,code:r.code,groupCode:r.groupCode,lanRoster,ruleset:r.ruleset,practice:Boolean(r.practice),practiceDirty:r.practiceDirty,id,names:final?r.finalNames:r.seats.map(x=>x.name),botStyles:r.botStyles??[],started:!!g,matchId:r.matchId??undefined,final,rankResult,replayId,result:g?r.result:undefined,
  remainingSticks:final&&r.remainingSticks?r.remainingSticks:undefined,
  table:m?.shan && {l,handNumber:g.walls.length,drawReveal:g._status==='drawReveal',effects:g.effects,round:winds[Math.min(1,m.zhuangfeng)]+(m.zhuangfeng>1?4:m.jushu+1)+'局',honba:m.changbang,sticks:m.lizhibang,left:m.shan.paishu,dora:m.shan.baopai,rinshan:m.shan.rinshanRemaining,turn:m.lunban,hand:m.shoupai[l].toString().split(',')[0],
   players:m.player_id.map((i,j)=>({name:r.seats[i].name,count:(m.shoupai[j].toString().split(',')[0].match(/[0-9]/g)||[]).length,score:m.defen[i],river:m.he[j]._pai,melds:m.shoupai[j]._fulou,revealedHand:g.revealedAtDraw(j)}))},
@@ -322,6 +351,12 @@ async function handleRequest(req,res){
  try{
  const desktopHome=Boolean(desktopControl)&&req.socket.localAddress==='127.0.0.1';
  const groupGuest=Boolean(groupAddress)&&req.socket.localAddress===groupAddress;
+ if(req.method==='GET'&&req.url==='/fonts/MaShanZheng-Regular.ttf'){
+  const file=path.join(__dirname,'fonts','MaShanZheng-Regular.ttf');
+  if(!fs.existsSync(file)){res.writeHead(404);return res.end();}
+  res.writeHead(200,{'Content-Type':'font/ttf','Cache-Control':'public, max-age=86400'});
+  return fs.createReadStream(file).pipe(res);
+ }
  if(req.method==='GET'&&req.url==='/health'){
   res.writeHead(204,{'X-WangWang-Server':'riichi-table','Cache-Control':'no-store'});
   return res.end();
@@ -470,6 +505,35 @@ async function handleRequest(req,res){
   return res.end(JSON.stringify({deleted:true}));
  }
 
+ if(desktopHome&&b.op==='releaseNotice'){
+  const notice=await releaseNotice();
+  const unread=notice&&!roomStore.noticeRead(accountId,notice.id);
+  return res.end(JSON.stringify({notice:unread?notice:null}));
+ }
+ if(desktopHome&&b.op==='readNotice'){
+  if(typeof b.id!=='string'||!/^[a-f0-9]{64}$/.test(b.id))throw Error('公告编号无效');
+  roomStore.markNotice(accountId,b.id);
+  return res.end('{}');
+ }
+ if(desktopHome&&b.op==='practiceStatus'){
+  const saved=roomStore.practice(accountId);
+  return res.end(JSON.stringify({saved:saved?{ruleset:saved.ruleset,matchId:saved.matchId}:null}));
+ }
+ if(desktopHome&&b.op==='continuePractice'){
+  const saved=roomStore.practice(accountId);
+  if(!saved||saved.matchId!==b.matchId)return apiError(res,409,'存档已更新，请返回大厅重试。');
+  const existing=[...rooms.values()].find(room=>room.practice&&room.matchId===saved.matchId);
+  const room=existing??{...saved,practice:true};
+  if(!existing){
+   do{room.code=crypto.randomInt(100000,1000000).toString()}while(rooms.has(room.code));
+   room.seats[0].token=crypto.randomUUID();
+   try{start(room,saved.events);}
+   catch(error){room.closed=true;room.game?.stop();throw error;}
+   rooms.set(room.code,room);
+  }
+  const seat=room.seats[0];
+  return res.end(JSON.stringify({...state(room,seat),token:seat.token}));
+ }
  const groupCode=b.op==='join'&&typeof b.code==='string'
   ?b.code.toUpperCase().replace(/[\s-]/g,'').replace(/O/g,'0').replace(/[IL]/g,'1'):'';
  let r=rooms.get(b.code),s;
@@ -490,7 +554,7 @@ async function handleRequest(req,res){
   res.statusCode=404;
   return res.end(JSON.stringify({error:message}));
  }
- if(!r||(r.practice&&!desktopHome))return roomClosed('牌桌已解散或房间已失效');
+ if(!r||(r.practice&&b.op!=='create'&&(!desktopHome||r.seats[0]?.accountId!==accountId)))return roomClosed('牌桌已解散或房间已失效');
  if(r.completed)applyRankResults(r);
  if(['create','join','resume'].includes(b.op)){
   s=r.seats.find(seat=>seat.accountId===accountId);
@@ -512,9 +576,19 @@ async function handleRequest(req,res){
    }
    throw Error('座位凭证失效');
   }
+ if(b.op==='savePractice'){
+  if(!r.practice||!r.game||r.final||!r.game.walls.length)throw Error('当前没有可保存的本机对局。');
+  const prior=roomStore.practice(accountId);
+  if(prior&&prior.matchId!==r.matchId&&prior.matchId!==b.replaceId)
+   return apiError(res,409,'已有其他存档，请重新确认后保存。');
+  roomStore.savePractice(accountId,r);
+  closeRoom(r);
+  return res.end(JSON.stringify({closed:true}));
+ }
  if(b.op==='leavePractice'||b.op==='dissolve'){
   if(s!==r.seats[0])throw Error('只有房主能解散牌桌');
   if(b.op==='leavePractice'?!r.practice:!r.address)throw Error('当前房间不支持此操作');
+  if(r.practice&&r.matchId&&b.discard===true)roomStore.clearPractice(accountId,r.matchId);
   closeRoom(r);
   return res.end(JSON.stringify({closed:true}));
  }
@@ -551,6 +625,10 @@ async function handleRequest(req,res){
   if(!p||p.nonce!==b.nonce||!Number.isInteger(b.i)||!p.options[b.i])throw Error('操作已过期');
   const action=p.options[b.i].reply;
   if(r.address)roomStore.append(r.code,'input',[r.seats.indexOf(s),action]);
+  if(r.practice){
+   r.practiceDirty=true;
+   r.events.push(['input',[0,action]]);
+  }
   if(action.beginRiichi){
    s.pending={...p,nonce:crypto.randomUUID(),options:declaration(r.game)};
   }else{

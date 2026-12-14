@@ -1,10 +1,11 @@
 const assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process');
-const {mkdtempSync,readFileSync}=require('node:fs');
+const {mkdtempSync,readFileSync,rmSync}=require('node:fs');
 const {tmpdir}=require('node:os');
 const path=require('node:path');
 const {setTimeout:delay}=require('node:timers/promises');
 
+if(process.platform!=='darwin')throw Error('Run the Mac app checks on macOS.');
 const bundle=path.resolve(process.argv[2]??'dist/WangWangRiichi.app');
 const executable=path.join(bundle,'Contents/MacOS/Electron');
 const payload=path.join(bundle,'Contents/Resources/app');
@@ -87,8 +88,9 @@ async function main(){
  })().catch(error=>{console.error(error);process.exitCode=1});`],{
   cwd:payload,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},encoding:'utf8',timeout:45000
  });
- assert.deepEqual(models.trim().split(/\s+/),['default','ooi','sasaki','hori','shiratori','kurosawa']);
- console.log('Executed all six bundled AI models');
+ const expected=['default',...Object.keys(require('../ai/catalog').personalAiModels)];
+ assert.deepEqual(models.trim().split(/\s+/),expected);
+ console.log('Executed all',expected.length,'bundled AI models');
 
  const first=await open();
  try{
@@ -139,4 +141,4 @@ async function main(){
  console.log('Verified Mac UI, offline play, and data persistence');
 }
 
-main().catch(error=>{console.error(error);process.exitCode=1;});
+main().finally(()=>rmSync(data,{recursive:true,force:true})).catch(error=>{console.error(error);process.exitCode=1;});

@@ -129,6 +129,31 @@ function rankRulesMarkup(rules){
   +rows+'</tbody></table></div></details>';
 }
 
+let checkingNotice=false;
+async function checkReleaseNotice(){
+ const owner=profile,dialog=el('release-notice');
+ const inLobby=()=>owner===profile&&!document.hidden&&!el('lobby').hidden&&!st&&!invited&&!resumeGroupAtStartup&&!document.querySelector('dialog[open]');
+ if(!desktop?.network||!owner||checkingNotice||!inLobby())return;
+ checkingNotice=true;
+ try{
+  const {notice}=await requestAccountData('releaseNotice');
+  if(!notice||!inLobby())return;
+  el('notice-title').textContent='版本公告 · '+notice.tag;
+  el('notice-body').textContent=notice.message;
+  dialog.addEventListener('close',()=>{
+   if(profile===owner)requestAccountData('readNotice',{id:notice.id}).catch(()=>{});
+  },{once:true});
+  dialog.showModal();
+ }catch{
+  // Release availability is independent of offline play.
+ }finally{checkingNotice=false;}
+}
+if(desktop?.network){
+ new MutationObserver(checkReleaseNotice).observe(el('lobby'),{attributes:true,attributeFilter:['hidden']});
+ document.addEventListener('visibilitychange',checkReleaseNotice);
+ setInterval(checkReleaseNotice,30*60*1000);
+}
+
 function acceptProfile(current,{profiles,rankRulesByRuleset,rankRules}){
  profile=current;
  accountRanks=profiles??{mleague:current};
@@ -143,6 +168,7 @@ function acceptProfile(current,{profiles,rankRulesByRuleset,rankRules}){
  };
  renderLobbyRank();
  el('open-statistics').onclick=showStatistics;
+ refreshPracticeSave();
  el('logout').onclick=async()=>{
   try{await cancelGroupRecovery();await requestAccountData('logout');showAccountGate();}
   catch(error){el('error').textContent=error.message;}

@@ -236,7 +236,8 @@ internal sealed class GameWindow : Form
                 Uri target;
                 if (navigation.IsUserInitiated && Uri.TryCreate(navigation.Uri, UriKind.Absolute, out target)
                     && target.Scheme == Uri.UriSchemeHttps
-                    && (target.Host == "m-league.jp" || (target.Host == "saikouisen.com" && target.AbsolutePath == "/about/rules/")))
+                    && (target.Host == "m-league.jp" || (target.Host == "saikouisen.com" && target.AbsolutePath == "/about/rules/")
+                        || target.AbsoluteUri == "https://github.com/v0okashu/riichi-table/releases/latest"))
                 {
                     try { Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true }); }
                     catch (Win32Exception) { }

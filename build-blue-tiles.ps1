@@ -3,8 +3,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$temp = Get-Item -LiteralPath ([IO.Path]::GetTempPath())
-$work = New-Item -ItemType Directory -Path (Join-Path $temp.FullName ('wangwang-blue-' + [guid]::NewGuid().ToString('N')))
+. (Join-Path $PSScriptRoot 'desktop/dev-temp.ps1')
+$buildWork = New-RiichiDevWork $PSScriptRoot
+$work = $buildWork.Directory
 try {
     $svg = Join-Path $work.FullName 'faces.svg'
     $png = Join-Path $work.FullName 'faces.png'
@@ -66,9 +67,5 @@ try {
     Copy-Item -LiteralPath $atlas -Destination (Join-Path $PSScriptRoot 'faces-blue.png')
     Copy-Item -LiteralPath $model -Destination (Join-Path $PSScriptRoot 'tiles-blue.glb.gz')
 } finally {
-    $created = Get-Item -LiteralPath $work.FullName -ErrorAction SilentlyContinue
-    if ($created -and $created.FullName -eq $work.FullName -and $created.Parent.FullName -eq $temp.FullName -and
-        -not ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Remove-Item -LiteralPath $created.FullName -Recurse -Force
-    }
+    Close-RiichiDevWork $buildWork
 }

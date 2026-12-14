@@ -6,6 +6,12 @@ function openRoomStore(file) {
   PRAGMA foreign_keys=ON;
   PRAGMA journal_mode=WAL;
   PRAGMA busy_timeout=4000;
+  CREATE TABLE IF NOT EXISTS notice_reads (
+   account_id INTEGER PRIMARY KEY, notice_id TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS practice_saves (
+   account_id INTEGER PRIMARY KEY, match_id TEXT NOT NULL, snapshot TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS lan_rooms (
    code TEXT PRIMARY KEY, address TEXT NOT NULL, group_code TEXT NOT NULL,
    seats TEXT NOT NULL, match_id TEXT, dealer INTEGER
@@ -30,6 +36,12 @@ function openRoomStore(file) {
   ON CONFLICT(code) DO UPDATE SET seats=excluded.seats,match_id=excluded.match_id,dealer=excluded.dealer`);
  const append=db.prepare('INSERT INTO lan_events(code,kind,data) VALUES(?,?,?)');
  const remove=db.prepare('DELETE FROM lan_rooms WHERE code=?');
+ const readNotice=db.prepare('SELECT notice_id FROM notice_reads WHERE account_id=?');
+ const markNotice=db.prepare('INSERT OR REPLACE INTO notice_reads VALUES(?,?)');
+ const practice=db.prepare('SELECT snapshot FROM practice_saves WHERE account_id=?');
+ const savePractice=db.prepare(`INSERT INTO practice_saves VALUES(?,?,?)
+  ON CONFLICT(account_id) DO UPDATE SET match_id=excluded.match_id,snapshot=excluded.snapshot`);
+ const clearPractice=db.prepare('DELETE FROM practice_saves WHERE account_id=? AND match_id=?');
  const clearEvents=db.prepare('DELETE FROM lan_events WHERE code=?');
  const saveRules=db.prepare('INSERT OR IGNORE INTO lan_room_rules VALUES(?,?)');
  const saveBotStyles=db.prepare(`INSERT INTO lan_room_bot_styles VALUES(?,?)
@@ -51,6 +63,15 @@ function openRoomStore(file) {
   }
  }
  return {
+  noticeRead:(id,noticeId)=>readNotice.get(id)?.notice_id===noticeId,
+  markNotice:(id,noticeId)=>markNotice.run(id,noticeId),
+  practice:id=>JSON.parse(practice.get(id)?.snapshot??'null'),
+  savePractice(id,room){
+   const {matchId,dealer,botStyles,ruleset,events}=room;
+   const seats=room.seats.map(({name,accountId})=>({name,accountId}));
+   savePractice.run(id,matchId,JSON.stringify({matchId,dealer,botStyles,ruleset,events,seats}));
+  },
+  clearPractice:(id,matchId)=>clearPractice.run(id,matchId),
   load:()=>rooms.all().map(row=>({code:row.code,address:row.address,groupCode:row.group_code,
    seats:JSON.parse(row.seats),botStyles:JSON.parse(row.styles??'[]'),matchId:row.match_id,dealer:row.dealer,ruleset:row.ruleset??'mleague',
    events:events.all(row.code).map(({kind,data})=>[kind,JSON.parse(data)])})),

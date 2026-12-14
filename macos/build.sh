@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ "$(uname -s)" == Darwin ]] || { echo 'Build the Mac app on macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
 arch="$(node -p 'process.arch')"
 case "$arch" in
@@ -11,6 +12,7 @@ esac
 version=45.6.2
 runtime="electron-v${version}-darwin-${arch}.zip"
 work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
 curl --fail --location --silent --show-error --retry 3 --output "$work/$runtime" \
   "https://github.com/electron/electron/releases/download/v$version/$runtime"
 printf '%s  %s\n' "$sha" "$work/$runtime" | shasum -a 256 -c -
@@ -23,7 +25,7 @@ mv "$work/Electron.app" "$bundle"
 resources="$bundle/Contents/Resources"
 payload="$resources/app"
 mkdir -p "$payload/macos"
-cp -R engine ai japanese server.js accounts.js room-store.js league.js replay-data.js replay-analysis.js \
+cp -R engine ai japanese fonts server.js accounts.js room-store.js league.js replay-data.js replay-analysis.js \
   drills.js drill-bank.json statistics.js index.html account-ui.js replay.js drill-ui.js statistics-ui.js \
   tiles.js meshes.js table.css faces.png faces-blue.png author-payment.jpg tiles.glb tiles.glb.gz \
   tiles-blue.glb.gz package.json package-lock.json "$payload/"

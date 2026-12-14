@@ -222,7 +222,8 @@ async function launch(){
  });
  contents.setWindowOpenHandler(({url})=>{
   const target=URL.parse(url);
-  if(target?.protocol==='https:'&&externalHosts.has(target.hostname))shell.openExternal(target.href).catch(()=>{});
+  if(target?.protocol==='https:'&&(externalHosts.has(target.hostname)||target.href==='https://github.com/v0okashu/riichi-table/releases/latest'))
+   shell.openExternal(target.href).catch(()=>{});
   return {action:'deny'};
  });
  contents.on('will-navigate',event=>{

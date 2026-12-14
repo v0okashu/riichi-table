@@ -15,8 +15,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $outputDir = Get-Item -LiteralPath (Split-Path -Parent $outputPath)
 if (!$outputDir.PSIsContainer) { throw 'The output directory does not exist.' }
-$work = Join-Path $outputDir.FullName ('wangwang-desktop-' + [guid]::NewGuid().ToString('N'))
-$buildFolder = New-Item -ItemType Directory -Path $work
+. (Join-Path $PSScriptRoot 'dev-temp.ps1')
+$buildWork = New-RiichiDevWork $root
+$work = $buildWork.Directory.FullName
 try {
     $payload = Join-Path $work 'payload'
     $sdk = Join-Path $work 'sdk'
@@ -45,7 +46,7 @@ try {
         Copy-Item -LiteralPath $NodeLicense -Destination (Join-Path $payload 'Node-LICENSE.txt')
         Copy-Item -LiteralPath $node -Destination (Join-Path $payload 'node.exe')
 
-        $gameFiles = @('engine', 'ai', 'japanese', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'replay-analysis.js', 'drills.js', 'drill-bank.json', 'statistics.js',
+        $gameFiles = @('engine', 'ai', 'japanese', 'fonts', 'server.js', 'accounts.js', 'room-store.js', 'league.js', 'replay-data.js', 'replay-analysis.js', 'drills.js', 'drill-bank.json', 'statistics.js',
             'index.html', 'account-ui.js', 'replay.js', 'drill-ui.js', 'statistics-ui.js', 'tiles.js', 'meshes.js', 'table.css',
             'faces.png', 'faces-blue.png', 'author-payment.jpg', 'tiles.glb', 'tiles.glb.gz', 'tiles-blue.glb.gz', 'package.json', 'package-lock.json')
         foreach ($file in $gameFiles) {
@@ -106,9 +107,5 @@ using System.Reflection;
     Get-Item -LiteralPath $outputPath
 }
 finally {
-    $createdFolder = Get-Item -LiteralPath $buildFolder.FullName -ErrorAction SilentlyContinue
-    if ($createdFolder -and $createdFolder.PSIsContainer -and $createdFolder.Parent.FullName -eq $outputDir.FullName -and
-        $createdFolder.FullName -eq $buildFolder.FullName -and !($createdFolder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Remove-Item -LiteralPath $createdFolder.FullName -Recurse -Force
-    }
+    Close-RiichiDevWork $buildWork
 }

@@ -3,7 +3,15 @@ const personalAiModels=Object.freeze({
  sasaki:'佐々木寿人',
  hori:'堀慎吾',
  shiratori:'白鳥翔',
- kurosawa:'黒沢咲'
+ kurosawa:'黒沢咲',
+ okada:'岡田紗佳',
+ daigo:'醍醐大',
+ nakada:'中田花奈',
+ shibata:'HIRO柴田',
+ nakabayashi:'仲林圭',
+ sonoda:'園田賢',
+ watanabe:'渡辺太',
+ takeuchi:'竹内元太'
 });
 
 function aiStyleName({model,call=0,attack=0}={}){

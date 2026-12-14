@@ -2,6 +2,7 @@
 node_modules
 vendor
 data
+.dev-tmp
 .env
 .env.*
 *.tmp

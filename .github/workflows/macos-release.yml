@@ -2,12 +2,17 @@ name: Build macOS release assets
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release draft tag
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: macos-release-v1.1.0
+  group: macos-release-${{ inputs.tag }}
 
 jobs:
   build:
@@ -24,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -38,12 +44,14 @@ jobs:
           node macos/verify.cjs "$RUNNER_TEMP/check-app/WangWangRiichi.app"
       - name: Attach preview to the existing release
         env:
+          RELEASE_TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           asset="wangwang-riichi-macos-${ARCH}-preview.zip"
-          uploaded="$(gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          uploaded="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           if grep -Fxq "$asset" <<< "$uploaded"; then
             echo "The release already has $asset."
           else
-            gh release upload v1.1.0 "dist/$asset" --repo "$GITHUB_REPOSITORY"
+            gh release upload "$RELEASE_TAG" "dist/$asset" --repo "$GITHUB_REPOSITORY"
           fi

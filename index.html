@@ -32,6 +32,7 @@
   <h2>入座</h2><div id="account-profile"></div>
   <div id="group-recovery" hidden><p role="status">正在重连原房间…</p><button class="secondary" type="button" id="cancel-group-recovery">取消重连</button></div>
   <div class="lobby-primary">
+   <button type="button" id="continue-practice" hidden>继续对局</button>
    <button type="button" id="create">M.LEAGUE 开房</button>
    <button type="button" id="open-saikouisen" aria-haspopup="dialog" aria-controls="saikouisen-rules">最高位战</button>
    <button type="button" class="secondary" id="open-drill">闯关练习</button>
@@ -58,8 +59,25 @@
  <p id="japanese-save-status" role="status"></p>
  <div id="japanese-content"></div>
 </section>
-<section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="room-rules" hidden aria-haspopup="dialog" aria-controls="saikouisen-rules">规则对照</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
+<section id="room" hidden><div class="top"><h2 id="title"></h2><span id="live-table-size" hidden></span><button class="secondary" id="sound"></button><button class="secondary" id="copy">复制邀请</button><button type="button" class="secondary" id="room-rules" hidden aria-haspopup="dialog" aria-controls="saikouisen-rules">规则对照</button><button type="button" id="save-practice" title="保存本场进度并返回大厅" hidden>保存进度</button><button type="button" class="secondary" id="close-table" hidden></button></div><div id="lan-roster" aria-label="成员段位和积分" hidden></div><div id="play"></div></section><section id="replay" hidden></section><section id="drill" hidden></section><div id="error" role="status"></div></main>
 <footer>汪汪队　 /　 四人立直麻将　　 <a href="https://m-league.jp/about/" target="_blank" rel="noreferrer">M.LEAGUE 官方规则</a><button id="open-support" class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="support-author">支持作者</button><button class="lobby-footer-action" type="button" aria-haspopup="dialog" aria-controls="feedback">提提建议</button></footer>
+<dialog id="practice-exit" class="footer-dialog" aria-labelledby="exit-title">
+ <h2 id="exit-title">保存进度后返回大厅？</h2>
+ <p>不保存将解散本场牌桌，并清除本场已有的存档。</p>
+ <form method="dialog" class="rules-dialog-actions">
+  <button value="cancel" class="secondary">取消</button>
+  <button value="discard" class="secondary">不保存并解散</button>
+  <button value="save" autofocus>保存并返回</button>
+ </form>
+</dialog>
+<dialog id="release-notice" class="footer-dialog" aria-labelledby="notice-title">
+ <h2 id="notice-title">版本公告</h2>
+ <p id="notice-body"></p>
+ <form method="dialog" class="rules-dialog-actions">
+  <a href="https://github.com/v0okashu/riichi-table/releases/latest" target="_blank" rel="noreferrer">查看 GitHub 发布页</a>
+  <button autofocus>知道了</button>
+ </form>
+</dialog>
 <dialog id="support-author" class="footer-dialog" aria-labelledby="support-title" aria-describedby="support-thanks">
  <div class="footer-dialog-heading"><h2 id="support-title">支持作者</h2><form method="dialog"><button type="submit" class="secondary" autofocus>关闭</button></form></div>
  <p id="support-thanks">感谢您对本工具的喜爱与支持！</p>
@@ -221,6 +239,31 @@ function syncLanRoom(code,immediate=false){
  }).catch(()=>{}).finally(()=>{lanSyncPending=null;});
  return lanSyncPending;
 }
+let practiceSave;
+async function refreshPracticeSave(){
+ const owner=profile,button=el('continue-practice');
+ button.hidden=true;
+ practiceSave=null;
+ if(!owner||!desktop?.network)return;
+ try{
+  const {saved}=await requestAccountData('practiceStatus');
+  if(owner!==profile)return;
+  practiceSave=saved;
+  button.hidden=!saved;
+  if(saved)button.textContent='继续对局 · '+rulesetName(saved.ruleset);
+ }catch(error){if(owner===profile)el('error').textContent=error.message;}
+}
+el('continue-practice').onclick=async()=>{
+ if(!practiceSave||st)return;
+ const button=el('continue-practice');
+ button.disabled=true;
+ try{
+  await cancelGroupRecovery();
+  if(busy)await busy;
+  if(!st&&practiceSave)await call('continuePractice',{matchId:practiceSave.matchId});
+  if(!st)await refreshPracticeSave();
+ }finally{button.disabled=false;}
+};
 async function returnToLobby(){
  if(st?.groupCode&&desktop?.group){
   await syncLanRoom(st.code,true);
@@ -235,6 +278,7 @@ async function returnToLobby(){
  el('error').textContent='';
  if(profile&&el('replay').hidden&&el('leaderboard').hidden&&el('statistics').hidden&&el('japanese').hidden)el('lobby').hidden=false;
  if(el('saikouisen-rules').open)el('saikouisen-rules').close();
+ await refreshPracticeSave();
 }
 async function requestRoom(op,extra){
  try{
@@ -271,7 +315,7 @@ async function requestRoom(op,extra){
 }
 async function call(op,extra={}){
  if(busy){
-  if(!['leavePractice','dissolve','leaveRoom','returnRoom','start','configureBots'].includes(op))return;
+  if(!['savePractice','leavePractice','dissolve','leaveRoom','returnRoom','start','configureBots'].includes(op))return;
   await busy;
   if(!auth.token)return;
  }
@@ -335,13 +379,16 @@ function drawScreen(t,r,actions=''){
  return '<section class="settlement"><small>'+t.round+' · '+t.honba+' 本场</small><h1>流局</h1>'+players+actions+'</section>';
 }
 function deadWall(t){
+ const drawn=4-(t.rinshan??4);
  const columns=Array.from({length:7},(_,i)=>{
   const indicator=i>=2?t.dora[i-2]:null;
   const label=indicator?'表宝指示牌 · '+tileName(indicator):i<2?'岭上牌位':'王牌';
-  return '<span class="dead-stack" title="'+label+'"><span class="dead-bottom">'+tile('back')+'</span><span class="dead-top">'+tile(indicator||'back')+'</span></span>';
+  const bottom=drawn<=2*i+1?'<span class="dead-bottom">'+tile('back')+'</span>':'';
+  const top=drawn<=2*i?'<span class="dead-top">'+tile(indicator||'back')+'</span>':'';
+  return '<span class="dead-stack" title="'+label+'">'+bottom+top+'</span>';
  });
  const names=t.dora.map(tileName).join('、');
- return '<div class="dead-wall" aria-label="王牌十四张">'+columns.join('')+'</div><div class="wall-caption">表宝指示牌 '+names+' · 岭上剩 '+t.rinshan+' 张</div>';
+ return '<div class="dead-wall" aria-label="王牌区展示 '+(14-drawn)+' 张">'+columns.join('')+'</div><div class="wall-caption">表宝指示牌 '+names+' · 岭上剩 '+t.rinshan+' 张</div>';
 }
 const seatLabels=['自家','下家','对家','上家'];
 let comparedSeat=0;
@@ -385,7 +432,8 @@ function tableMarkup(t,h,{reveal=false,interactive=true,replay=false,controls=''
  }
  const dora='<p class="mobile-dora">表宝指示牌 '+t.dora.map(tileName).join('、')+'</p>';
  const wallCount='<span>余 '+t.left+' 张</span>';
- return scoreStrip(t,interactive)+'<div class="table-stage"><div class="viewport3d"><div class="camera"><div id="desk" class="table3d">'+[0,1,2,3].map(station).join('')+'<div class="hub"><b>'+t.round+'　'+t.honba+' 本场</b><p>'+wallCount+' · <span id="pot">供托 '+t.sticks+(t.sticks?' <i class="stick"></i>':'')+'</span></p>'+deadWall(t)+'</div></div></div>'+prompt+'</div>'
+ const rails='<div class="table-rails" aria-hidden="true">'+[0,90,180,270].map(angle=>'<i style="--side:'+angle+'deg"></i>').join('')+'</div>';
+ return scoreStrip(t,interactive)+'<div class="table-stage"><div class="viewport3d"><div class="camera"><div id="desk" class="table3d">'+rails+[0,1,2,3].map(station).join('')+'<div class="hub"><b>'+t.round+'　'+t.honba+' 本场</b><p>'+wallCount+' · <span id="pot">供托 '+t.sticks+(t.sticks?' <i class="stick"></i>':'')+'</span></p>'+deadWall(t)+'</div></div></div>'+prompt+'</div>'
   +(controls?'<div class="table-controls">'+controls+dora+'</div>':dora)+'</div>';
 }
 const winDuration=2000;
@@ -429,8 +477,8 @@ function mountTableSize(container){
 mountTableSize(el('live-table-size'));
 function fitTable(){
  const v=document.querySelector('#room:not([hidden]) .viewport3d, #replay:not([hidden]) .viewport3d');if(!v)return;
- const zoom=Math.min(v.clientWidth/1015,1.35)*tableScale/100;
- v.style.height=(zoom*846)+'px';
+ const zoom=Math.min(v.clientWidth/1056,1.35)*tableScale/100;
+ v.style.height=(zoom*816)+'px';
  v.parentElement.style.setProperty('--zoom',zoom);
 }
 window.addEventListener('resize',fitTable);
@@ -495,6 +543,7 @@ function render(){
   copy.textContent=st.groupCode?'复制房间号':'复制邀请';
  }
  copy.hidden=Boolean(st.practice);
+ el('save-practice').hidden=!(st.practice&&st.table&&!st.final);
  const close=el('close-table');
  const dissolution=st.groupCode&&st.id===0;
  close.hidden=!(st.practice||dissolution||!st.started&&!st.final);
@@ -554,13 +603,38 @@ function render(){
  }
  dest.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>call('act',{nonce:st.nonce,i:+b.dataset.i}));
 }
+async function savePractice(){
+ const button=el('save-practice');
+ if(button.disabled||!st?.practice||!st.table)return;
+ if(practiceSave&&practiceSave.matchId!==st.matchId&&!confirm('保存将覆盖另一场本机练习的进度，确认覆盖并返回大厅？'))return;
+ button.disabled=true;
+ try{await call('savePractice',{replaceId:practiceSave?.matchId});}
+ finally{button.disabled=false;}
+}
+el('save-practice').onclick=savePractice;
 el('close-table').onclick=async()=>{
  const button=el('close-table');
  if(button.disabled||!st)return;
- const operation=st.practice?'leavePractice':st.groupCode&&st.id===0?'dissolve':'leaveRoom';
- if(operation==='dissolve'&&!window.confirm('解散牌桌？所有玩家将返回大厅。'))return;
+ const room=st.code;
  button.disabled=true;
- try{await call(operation);}
+ try{
+ if(busy)await busy;
+ if(st?.code!==room)return;
+ const operation=st.practice?'leavePractice':st.groupCode&&st.id===0?'dissolve':'leaveRoom';
+ let discard=false;
+ if(st.practice&&st.practiceDirty&&st.table){
+  const dialog=el('practice-exit');
+  dialog.returnValue='cancel';
+  dialog.showModal();
+  await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+  if(st?.code!==room)return;
+  if(dialog.returnValue==='save')return await savePractice();
+  if(dialog.returnValue!=='discard')return;
+  discard=true;
+ }
+ if(operation==='dissolve'&&!window.confirm('解散牌桌？所有玩家将返回大厅。'))return;
+ await call(operation,{discard});
+ }
  finally{button.disabled=false;}
 };
 function showSaikouisenRules(creating){

@@ -59,22 +59,50 @@
   uniform vec4 origin, axisX, axisY, axisZ;
   uniform vec3 dimensions;
   uniform vec3 light;
+  uniform vec3 eye;
   uniform float brightness;
-  varying vec3 shaded;
+  varying vec3 pigment, surface;
+  varying float heightRatio;
   void main() {
    vec3 tile = position / dimensions + .5;
+   // Roll the outer shell into the bevel without moving the engraved face.
+   vec2 mm = abs(position.xy)*1000.;
+   vec2 shoulder = max(mm-vec2(9.53,13.28),0.);
+   float edge = smoothstep(5.8,6.6,abs(position.z)*1000.);
+   tile.xy -= sign(tile.xy-.5)*shoulder*edge*vec2(.010,.0075);
    gl_Position = origin + axisX * tile.x + axisY * tile.y + axisZ * tile.z;
-   vec3 linear = color.rgb * (.73 + .27 * max(dot(normalize(normal), light), 0.));
-   shaded = pow(linear, vec3(1. / 2.2)) * brightness;
+   vec3 fillet = sign(position)*max(abs(position)*1000.-vec3(9.45,13.2,5.83),vec3(0.));
+   float shell = smoothstep(.0,.24,max(shoulder.x,shoulder.y));
+   surface = mix(normal,fillet/max(length(fillet),.001),.65*shell);
+   pigment = color.rgb;
+   heightRatio = tile.z;
   }`, `
   precision mediump float;
-  varying vec3 shaded;
-  void main() { gl_FragColor = vec4(shaded, 1.); }
+  uniform vec3 light, eye;
+  uniform float brightness;
+  varying vec3 pigment, surface;
+  varying float heightRatio;
+  void main() {
+   vec3 n = normalize(surface);
+   float diffuse = max(dot(n,light),0.);
+   float highlight = max(dot(n,normalize(eye+light)),0.);
+   float glaze = smoothstep(.1,.62,max(pigment.r,max(pigment.g,pigment.b)));
+   float sheen = .24*pow(highlight,50.) + .025*pow(highlight,10.);
+   float base = mix(.76,1.,smoothstep(.0,.65,heightRatio));
+   vec3 linear = pigment * (vec3(.49,.525,.54) + vec3(.51,.48,.45)*diffuse);
+   // Fill light on pale face enamel keeps upright hands legible at grazing angles.
+   float enamel = smoothstep(.38,.85,min(pigment.r,min(pigment.g,pigment.b)));
+   float face = smoothstep(.91,.995,heightRatio)*smoothstep(.48,.94,n.z);
+   linear = mix(linear,max(linear,pigment*1.025),.90*face*enamel);
+   linear += glaze * sheen * vec3(1.,.98,.92);
+   gl_FragColor = vec4(pow(linear*base,vec3(1./2.2))*brightness,1.);
+  }
  `);
  gl.useProgram(program);
  gl.uniform3fv(gl.getUniformLocation(program,'dimensions'), [widthMm,-heightMm,depthMm].map(mm=>mm/1000));
  const [origin, axisX, axisY, axisZ, light, brightness] = ['origin','axisX','axisY','axisZ','light','brightness'].map(name => gl.getUniformLocation(program,name));
  const dimBrightness = Number(getComputedStyle(document.documentElement).getPropertyValue('--tsumogiri-brightness'));
+ const eye = gl.getUniformLocation(program,'eye');
  const attributes = ['position','normal','color'].map(name => gl.getAttribLocation(program,name));
  attributes.forEach(index => gl.enableVertexAttribArray(index));
  gl.enable(gl.DEPTH_TEST);
@@ -111,7 +139,7 @@
    return [rect.x, rect.y];
   });
  }
- function drawTile(item, weights, depths, direction, width, height) {
+ function drawTile(item, weights, depths, direction, width, height, view) {
   const projected = item.points.map(([x, y], i) => {
    const w = weights[i];
    return [(2*x/width - 1)*w, (1 - 2*y/height)*w, depths[i], w];
@@ -122,6 +150,7 @@
   gl.uniform4fv(axisY, subtract(projected[2], start));
   gl.uniform4fv(axisZ, subtract(projected[4], start));
   gl.uniform3fv(light, direction);
+  gl.uniform3fv(eye, view);
   gl.uniform1f(brightness, item.dimmed ? dimBrightness : 1);
   const {mesh,library} = item;
   bind(0, mesh.attributes.POSITION,library);
@@ -136,7 +165,7 @@
   // displacement / w. Remove the perspective temporarily to recover w.
   const weights = points.map((point, i) => {
    const ray = subtract(point, center), lengthSquared = dot(ray, ray);
-   return lengthSquared > .25 ? dot(subtract(flat[i], center), ray) / lengthSquared : null;
+   return lengthSquared > 64 ? dot(subtract(flat[i], center), ray) / lengthSquared : null;
   });
   return weights.map((weight, i) => {
    if (weight !== null) return weight;
@@ -172,13 +201,13 @@
   const tilt = plane.m23;
   const triangleVertices = [];
   for (const item of items) {
-   if (item.style!=='blue'||item.upper) continue;
+   if (item.upper) continue;
    const support = item.tray?5:0;
    const polygon = hull(item.flat.map(([x,y],i)=>{
     const flatY = (y-center[1])/zoom;
     const depth = (1-item.weights[i])*distance;
     const lift = Math.max(0,-tilt*flatY+cos*depth-support);
-    return [(x-center[0])/zoom+.18*lift,cos*flatY+tilt*depth+.22*lift];
+    return [(x-center[0])/zoom+.23*lift,cos*flatY+tilt*depth+.27*lift];
    }));
    if (polygon.length<3) continue;
    const middle = [0,1].map(axis=>polygon.reduce((sum,p)=>sum+p[axis],0)/polygon.length);
@@ -186,10 +215,10 @@
     const w = 1-(tilt*y+cos*support)/distance;
     return [2*(center[0]+zoom*x/w)/width-1,1-2*(center[1]+zoom*(cos*y-tilt*support)/w)/height,alpha];
    };
-   const inner = polygon.map(p=>project(p,.23));
+   const inner = polygon.map(p=>project(p,.32));
    const outer = polygon.map(p=>{
     const outward = unit(subtract(p,middle));
-    return project(p.map((value,i)=>value+outward[i]*4.5),0);
+    return project(p.map((value,i)=>value+outward[i]*6),0);
    });
    for(let i=0;i<polygon.length;i++){
     const j=(i+1)%polygon.length;
@@ -233,19 +262,19 @@
   gl.enable(gl.SCISSOR_TEST);
   gl.scissor(left, bottom, Math.max(0,right-left), Math.max(0,top-bottom));
   for(const item of items)item.weights=tableWeights(item.points,item.flat,center);
-  if(tileStyle()==='blue'){
-   const plane=new DOMMatrixReadOnly(getComputedStyle(camera.firstElementChild).transform);
-   drawShadows(items,center,zoom,distance,plane,width,height);
-  }
+  const plane=new DOMMatrixReadOnly(getComputedStyle(camera.firstElementChild).transform);
+  drawShadows(items,center,zoom,distance,plane,width,height);
   for (const item of items) {
    const {weights} = item;
    const axis = i => {
     const [x,y] = subtract(item.flat[i],item.flat[0]);
     return unit([x/zoom, y/zoom, (weights[0]-weights[i])*distance]);
    };
-   const worldLight = [-.28,-.40,.87];
-   const direction = unit([dot(axis(1),worldLight), -dot(axis(2),worldLight), dot(axis(4),worldLight)]);
-   drawTile(item, weights, weights.map(w => 2*(w-1)), direction, width, height);
+   const axes=[axis(1),axis(2).map(v=>-v),axis(4)];
+   const local = vector => unit(axes.map(a=>dot(a,vector)));
+   const direction=local([-.36,-.72,.68]);
+   const view=local([(center[0]-item.flat[0][0])/zoom,(center[1]-item.flat[0][1])/zoom,distance*weights[0]]);
+   drawTile(item, weights, weights.map(w => 2*(w-1)), direction, width, height,view);
   }
   gl.disable(gl.SCISSOR_TEST);
  }
@@ -260,7 +289,7 @@
   const direction = unit([normal[0]-.3, normal[1]+.4, normal[2]+.1]);
   const depth = p.map((_,i) => -.022 * dot([i&1 ? widthMm : 0, i&2 ? -heightMm : 0, i&4 ? depthMm : 0], normal));
   gl.clear(gl.DEPTH_BUFFER_BIT);
-  drawTile(item, p.map(() => 1), depth, direction, width, height);
+  drawTile(item, p.map(() => 1), depth, direction, width, height,normal);
  }
 
  let queued = false;
@@ -290,7 +319,7 @@
    if (pins.length !== 8) continue;
    const target = camera?.contains(tile) ? table : controls;
    target.push({mesh,library,style,pins,points:readPins(pins),dimmed:tile.closest('.tsumogiri')!==null,
-    upper:Boolean(tile.closest('.dead-top,.added')),tray:Boolean(tile.closest('.dead-stack'))});
+    upper:Boolean(tile.closest('.dead-top')),tray:Boolean(tile.closest('.dead-stack'))});
   }
   drawTable(table,camera,width,height,dpr);
   for (const item of controls) drawInterfaceTile(item,width,height);
@@ -302,6 +331,7 @@
  }
  new MutationObserver(schedule).observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
  document.addEventListener('riichi-tile-style',schedule);
+ document.fonts.addEventListener('loadingdone',schedule);
  document.addEventListener('toggle',schedule,true);
  for (const event of ['resize','scroll','pointerover','pointerout']) window.addEventListener(event,schedule,true);
  canvas.addEventListener('webglcontextlost', () => root.classList.remove(...Object.values(readyClass)));
